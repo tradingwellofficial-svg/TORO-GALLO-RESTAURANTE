@@ -24,7 +24,9 @@ Desarrollado con **PHP vanilla + MySQL/MariaDB + JavaScript** (sin Node, sin pro
 - 🍽️ **Catálogo digital** con 13 categorías y 90+ productos
 - 🛒 **Carrito persistente** en `localStorage` con revalidación de precios
 - 📍 **Checkout con GPS/mapa**: geocodificación, zona de cobertura, tarifa y ETA en tiempo real
-- 💳 **Múltiples formas de pago**: Pago Móvil, Zelle, efectivo USD, punto de venta, C2P y pago mixto
+- 🔎 **Verificación de disponibilidad** antes de aprobar el pedido y habilitar el pago
+- 💳 **Pago posterior a la aprobación**: bancos, exchanges (Binance, Bitget, OKX) y plataformas digitales configurables
+- 🧾 **Reporte de pago y factura** con referencia única, trazabilidad y descarga
 - 📱 **PWA instalable**: manifest, service worker, íconos y modo standalone
 - ⭐ **Favoritos y reseñas** de productos y pedidos
 - 🔢 **Seguimiento por código + teléfono**
@@ -34,7 +36,14 @@ Desarrollado con **PHP vanilla + MySQL/MariaDB + JavaScript** (sin Node, sin pro
 - 📊 **Inventario en tiempo real**: stock, valor total, caducidad y movimientos
 - 🛵 **Módulo Delivery / Repartidores**: fichas, disponibilidad y asignación de pedidos
 - 👥 **Usuarios y permisos**: roles (Administrador, Encargado, Cajero) con control granular
-- 💵 **Ajustes del negocio**: tasas, zonas de delivery, horarios, pagos
+- 💵 **Ajustes del negocio**: tasas, zonas, horarios y métodos de cobro ordenables, habilitables o archivables
+
+### Flujo de pedido y pago
+1. El cliente envía el pedido sin registrar ni desembolsar un pago.
+2. Desde el seguimiento solicita la **Verificación de Pedido**; WhatsApp queda como consulta secundaria.
+3. Un operador autorizado o administrador revisa y aprueba, observa o rechaza. Solo la aprobación habilita los datos activos de cobro.
+4. Después de pagar, el cliente registra la referencia y el banco/plataforma. El servidor calcula el monto desde el pedido, evita referencias duplicadas y genera una factura persistida.
+5. El equipo verifica el pago en administración; el estado y la factura se actualizan con trazabilidad.
 
 ### Para repartidores (`transporte/`)
 - 📱 **Panel móvil independiente** con login propio
@@ -80,6 +89,12 @@ mysql -u tu_usuario -p nombre_de_tu_bd < toro_gallo_restaurante.sql
 ```
 
 > ⚠️ El archivo `.sql` **no se sube al repositorio** por contener datos sensibles. Genera tu propio dump o usa el instalador automático del sistema.
+
+Al actualizar una instalación existente, ejecuta una sola vez `database/migrations/20261215_order_payment_workflow.sql` con una cuenta que pueda alterar tablas. Haz respaldo antes de aplicar la migración. En instalaciones locales con `auto_install` habilitado, `Installer::upgrade()` aplica los cambios de forma idempotente.
+
+Si ya aplicaste esa migración antes de que se agregara el campo de red cripto, ejecuta `database/migrations/20261215_payment_account_network.sql`.
+
+Si ya aplicaste las migraciones anteriores y necesitas habilitar PayPal como categoría independiente, ejecuta `database/migrations/20261215_payment_account_paypal_category.sql`.
 
 ### 4. Permisos de carpetas
 ```bash

@@ -36,12 +36,25 @@ torogallo/
 │   └── config.production.example.php
 ├── src/                           # Lógica PHP (Auth, OrderService, DriverService, Geo, etc.)
 ├── database/
-│   └── schema.sql
+│   ├── schema.sql
+│   └── migrations/                # Migraciones para instalaciones existentes
 └── uploads/
     └── cache/geo/                 # Caché de geocodificación
 ```
 
 El sistema ya no recibe archivos adjuntos ni conserva referencias a ellos en la base de datos. Los archivos históricos existentes en `uploads/` se mantienen en el disco y pueden borrarse manualmente cuando ya no se necesiten.
+
+Antes de desplegar esta versión sobre una base existente, respalda la base de datos y ejecuta una sola vez:
+
+```bash
+mysql -u tu_usuario -p nombre_de_tu_bd < database/migrations/20261215_order_payment_workflow.sql
+```
+
+La migración agrega el flujo de verificación, métodos de cobro ampliados, referencias únicas e invoices sin borrar cuentas ni pagos históricos. Las instalaciones locales con `auto_install => true` aplican los cambios mediante `Installer::upgrade()`; en producción mantenlo desactivado y ejecuta la migración manualmente.
+
+Si el flujo de pagos ya estaba instalado antes de agregar el campo de red de criptomoneda, ejecuta también `database/migrations/20261215_payment_account_network.sql`. Si estás instalando la migración del flujo por primera vez, no ejecutes la incremental por separado.
+
+Si ya instalaste el flujo de pagos antes de habilitar la categoría PayPal, ejecuta una sola vez `database/migrations/20261215_payment_account_paypal_category.sql`. En instalaciones locales con `auto_install => true`, `Installer::upgrade()` amplía la categoría automáticamente sin modificar los métodos ni pagos históricos.
 
 Al actualizar una base existente, la migración elimina automáticamente las columnas de adjuntos si `auto_install` está activado. Si está desactivado, ejecuta una sola vez (solo para columnas que aún existan):
 
@@ -174,6 +187,6 @@ En cPanel: File Manager → Carpeta → Change Permissions → 755.
 El sistema fue desarrollado en **PHP vanilla + MySQL + JavaScript** sin dependencias de Node.js
 ni procesos de compilación. Funciona en cualquier hosting compartido con PHP 7.4+ y MySQL 5.7+ / MariaDB 10.2+.
 
-**Versión del sistema:** 1.1.3  
+**Versión del sistema:** 1.1.14  
 **Fecha de despliegue:** ___________________  
 **Dominio:** https://_____________________

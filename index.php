@@ -1,5 +1,5 @@
 <?php
-$version = '1.1.11';
+$version = '1.1.14';
 $hour = (int)date('G');
 $greeting = $hour < 12 ? 'Buenos días' : ($hour < 18 ? 'Buenas tardes' : 'Buenas noches');
 ?>

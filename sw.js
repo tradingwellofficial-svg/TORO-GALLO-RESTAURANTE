@@ -5,7 +5,7 @@
    - Estáticos (css/js/img/fuentes): caché primero con revalidación.
    ========================================================= */
 
-const VERSION = 'tg-v1.1.13';
+const VERSION = 'tg-v1.1.15';
 const STATIC_CACHE = `${VERSION}-static`;
 const PAGES_CACHE = `${VERSION}-pages`;
 
