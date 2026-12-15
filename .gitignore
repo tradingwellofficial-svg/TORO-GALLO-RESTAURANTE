@@ -1,0 +1,43 @@
+# TORO GALLO · Repositorio del repositorio
+
+Archivos e carpetas que NO deben subirse al control de versiones.
+
+## Archivos con credenciales sensibles (NO subir)
+CREDENCIALES.md
+config/config.php
+.env
+
+## Base de datos y respaldos
+*.sql
+*.db
+*.sqlite
+database_backups/
+
+## Archivos subidos por usuarios (generados en runtime)
+uploads/proofs/
+uploads/drivers/
+uploads/cache/
+uploads/temp/
+
+## Logs del sistema
+*.log
+error_log
+storage/logs/
+
+## Entorno local XAMPP / Apache
+vendor/
+node_modules/
+.htaccess
+.nbproject/
+.idea/
+.vscode/
+
+## Sistemas operativos
+.DS_Store
+Thumbs.db
+desktop.ini
+
+## Compilados / caché
+*.pyc
+__pycache__/
+*.class
