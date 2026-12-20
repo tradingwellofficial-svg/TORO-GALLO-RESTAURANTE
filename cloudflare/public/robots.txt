@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Sitemap: https://torogallo.tradingwellofficial.workers.dev/sitemap.xml
