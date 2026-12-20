@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" fill="none" role="img" aria-label="Ilustración de toro">
+  <g stroke="#f3b84e" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M214 238C152 237 95 191 72 112c54 30 98 57 159 67" stroke-width="9" opacity=".92"/>
+    <path d="M426 238c62-1 119-47 142-126-54 30-98 57-159 67" stroke-width="9" opacity=".92"/>
+    <path d="M224 230c-21 72-3 145 32 190 17 22 49 55 64 68 15-13 47-46 64-68 35-45 53-118 32-190-60 28-132 28-192 0Z" stroke-width="7" opacity=".9"/>
+    <path d="M224 218c39 18 79 27 96 27s57-9 96-27" stroke-width="5" opacity=".55"/>
+    <path d="M256 291c9 13 21 20 35 20s26-7 35-20" stroke-width="6" opacity=".8"/>
+    <path d="M291 327c-25 0-43 22-43 48 0 31 19 52 43 52s43-21 43-52c0-26-18-48-43-48Z" stroke-width="5" opacity=".65"/>
+    <path d="M278 378c0 9 6 16 13 16s13-7 13-16" stroke-width="4" opacity=".6"/>
+    <path d="M320 488v65M254 536c22-10 43-15 66-15s44 5 66 15" stroke-width="3" opacity=".35"/>
+    <path d="M126 318c30 17 55 28 83 34M514 318c-30 17-55 28-83 34" stroke-width="4" opacity=".3"/>
+    <path d="M146 386c25 4 46 12 64 23M494 386c-25 4-46 12-64 23" stroke-width="3" opacity=".22"/>
+    <circle cx="248" cy="282" r="7" fill="#f3b84e" stroke="none"/>
+    <circle cx="392" cy="282" r="7" fill="#f3b84e" stroke="none"/>
+    <path d="M320 100v35" stroke-width="4" opacity=".35"/>
+    <path d="M294 55h52M284 76h72" stroke-width="3" opacity=".25"/>
+  </g>
+  <circle cx="320" cy="323" r="272" stroke="#f3b84e" stroke-width="1.5" opacity=".14"/>
+  <circle cx="320" cy="323" r="230" stroke="#f3b84e" stroke-width="1" opacity=".1" stroke-dasharray="2 12"/>
+  <g fill="#f3b84e" opacity=".35">
+    <circle cx="320" cy="44" r="3"/>
+    <circle cx="111" cy="230" r="2.5"/>
+    <circle cx="537" cy="400" r="2.5"/>
+    <circle cx="174" cy="530" r="2"/>
+  </g>
+</svg>
