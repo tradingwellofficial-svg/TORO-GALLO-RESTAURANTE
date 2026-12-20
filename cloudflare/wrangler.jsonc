@@ -1,0 +1,10 @@
+{
+  // TORO GALLO · Worker en Cloudflare (Fase 1). Despliegue manual o por GitHub Actions.
+  "name": "torogallo",
+  "main": "worker/src/index.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "d1_databases": [
+    { "binding": "DB", "database_name": "torogallo-db", "database_id": "baa0d7a6-cced-42e1-87af-5704cbab4983", "migrations_dir": "migrations" }
+  ]
+}

@@ -1,0 +1,22 @@
+
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import worker from './src/index.js';
+const db = new DatabaseSync(':memory:');
+db.exec('PRAGMA foreign_keys=ON');
+db.exec(fs.readFileSync('../migrations/0001_schema.sql','utf8'));
+db.exec(fs.readFileSync('../migrations/0002_seed.sql','utf8'));
+const mk = sql => ({ bind(){return this}, async all(){ return { results: db.prepare(sql).all().map(r=>({...r})) } } });
+const DB = { prepare: mk, async batch(list){ const out=[]; for (const s of list) out.push(await s.all()); return out; } };
+const res = await worker.fetch(new Request('https://x/api/index.php?action=bootstrap'), { DB });
+const body = await res.json();
+const d = body.data;
+console.log('status', res.status, 'ok', body.ok);
+console.log('categorias', d.categories.length, 'productos', d.categories.reduce((a,c)=>a+c.products.length,0), 'zonas', d.zones.length);
+console.log('abierto:', d.settings.open_status.label, '| tasa', d.settings.exchange_rate, '| flags', d.settings.delivery_enabled, d.settings.pickup_enabled);
+const p = d.categories[0].products[0];
+console.log(JSON.stringify({id:p.id,price:p.price,in_stock:p.in_stock,max:p.max_quantity,groups:p.option_groups.length, g0opts:p.option_groups[0]?.options.length, is_required:p.option_groups[0]?.is_required}));
+console.log('sin stock:', d.categories.flatMap(c=>c.products).filter(x=>!x.in_stock).length);
+console.log('payment warning', d.settings.payment_config_warning, 'cuentas', d.settings.payment_accounts.length);
+const h = await (await worker.fetch(new Request('https://x/api/index.php?action=health'), { DB })).json(); console.log('health', JSON.stringify(h));
+const o = await worker.fetch(new Request('https://x/api/index.php?action=order',{method:'POST'}), { DB }); console.log('order', o.status);
