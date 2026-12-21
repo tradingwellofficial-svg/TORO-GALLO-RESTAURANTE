@@ -70,6 +70,8 @@ self.addEventListener('fetch', event => {
         return;
     }
 
+    if (url.pathname.startsWith('/admin') || url.pathname.startsWith('/transporte')) return;
+
     if (request.mode === 'navigate') {
         event.respondWith(
             fetch(request)
