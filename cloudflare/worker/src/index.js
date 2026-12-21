@@ -142,7 +142,7 @@ async function bootstrap(DB) {
   // Ajustes públicos
   const all = Object.fromEntries(settingsR.results.map(r => [r.setting_key, r.setting_value]));
   let hours = [];
-  try { const d = JSON.parse(all.business_hours || ''); if (d && typeof d === 'object') hours = d; } catch (_) { /* sin horario */ }
+  try { const d = JSON.parse(all.business_hours || ''); if (d && typeof d === 'object') hours = d; } catch (_) { hours = []; }
   const rate = Number(all.exchange_rate) > 0 ? Number(all.exchange_rate) : 40;
   const settings = {};
   for (const k of PUBLIC_KEYS) settings[k] = all[k] ?? null;
