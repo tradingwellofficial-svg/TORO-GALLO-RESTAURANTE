@@ -207,7 +207,7 @@ const SESSION_TTL = 8 * 3600;
 const CLEAR_COOKIE = `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 function parseCookies(request) {
   const out = {};
-  for (const part of (request.headers.get('Cookie') || '').split(/;\s*/)) { const i = part.indexOf('='); if (i > 0) out[part.slice(0, i)] = part.slice(i + 1); }
+  for (const raw of (request.headers.get('Cookie') || '').split(';')) { const part = raw.trim(); const i = part.indexOf('='); if (i > 0) out[part.slice(0, i)] = part.slice(i + 1); }
   return out;
 }
 async function readSession(request, DB) {
