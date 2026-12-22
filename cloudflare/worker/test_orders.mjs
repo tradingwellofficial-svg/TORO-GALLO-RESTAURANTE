@@ -56,7 +56,6 @@ r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cu
 r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:{...cust, phone:'123'}, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('teléfono inválido rechazado', !r.j.ok && /teléfono/.test(r.j.error));
 r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:999999, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('producto inexistente rechazado', !r.j.ok && /disponible/.test(r.j.error));
 if (withVar) { r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:withVar.id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('presentación obligatoria', !r.j.ok && /presentaci/i.test(r.j.error), r.j.error); }
-r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'pago_movil'}] } }); check('pago móvil exige referencia', !r.j.ok && /referencia/i.test(r.j.error), r.j.error);
 r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:cust, items:[{product_id:simple[0].id, qty:1}], delivery_zone_id: zone.id, delivery_address:'corta', payments:[{method:'efectivo_usd'}] } }); check('dirección corta rechazada', !r.j.ok && /dirección/i.test(r.j.error));
 r = await call('order', { method:'POST', body:{ order_type:'dinein', customer:cust, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('mesa obligatoria', !r.j.ok && /mesa/i.test(r.j.error));
 
@@ -71,12 +70,11 @@ let cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234');
 // --- pedido delivery, pago móvil con comprobante ---
 r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:{...cust, name:'María López G.'}, delivery_zone_id: zone.id, delivery_address:'Calle 5 con Av. Principal, casa 12', delivery_reference:'portón azul',
   items:[{product_id:simple[1].id, qty:1}], payments:[{method:'pago_movil', reference:'0012345', bank:'Banesco', proof_data: PNG}] } });
-check('pedido delivery + pago móvil + comprobante', r.j.ok && r.j.data.payment_status === 'under_review' && Math.abs(r.j.data.total_usd - (Number(simple[1].base_price) + Number(zone.fee))) < 0.001, JSON.stringify(r.j));
+check('pedido delivery + pago móvil + comprobante', r.j.ok && r.j.data.payment_status === 'pending' && Math.abs(r.j.data.total_usd - (Number(simple[1].base_price) + Number(zone.fee))) < 0.001, JSON.stringify(r.j));
 const o2 = r.j.data; const f = q1("SELECT path, mime FROM files WHERE path LIKE 'proofs/%'");
-check('comprobante guardado', f && f.mime === 'image/png' && f.path.startsWith(`proofs/${o2.code}-1-`), JSON.stringify(f));
+check('sin comprobante antes de la aprobación', !f);
 cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234'); check('cliente reutilizado (2 pedidos)', cu.orders_count === 2 && cu.name === 'María López G.');
-check('pago, dirección e historial guardados', q1('SELECT status, proof_path FROM payments WHERE order_id=?', o2.order_id).status === 'under_review' && q1('SELECT delivery_address FROM orders WHERE id=?', o2.order_id).delivery_address.includes('portón') === false && qa('SELECT * FROM order_status_history WHERE order_id=?', o2.order_id).length === 1);
-r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'zelle', reference:'z1', proof_data:'data:text/html;base64,AAAA'}] } }); check('comprobante no válido rechazado', !r.j.ok && /JPG, PNG/.test(r.j.error), r.j.error);
+check('pago, dirección e historial guardados', !q1('SELECT 1 AS x FROM payments WHERE order_id=?', o2.order_id) && q1('SELECT delivery_address FROM orders WHERE id=?', o2.order_id).delivery_address.includes('portón') === false && qa('SELECT * FROM order_status_history WHERE order_id=?', o2.order_id).length === 1);
 
 // --- opciones y variantes ---
 const optProd = q1(`SELECT p.* FROM products p JOIN option_groups g ON g.product_id=p.id WHERE p.available=1 AND g.is_required=1 AND NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) LIMIT 1`);
@@ -123,9 +121,21 @@ r = await call('geo/reverse?lat=abc&lng=1'); check('coordenadas inválidas', !r.
 // --- ADMIN ---
 r = await call('admin/login', { method:'POST', body:{ email:'owner@test.com', password:'Test-Pass-123' } });
 jar.admin = r.sc.split(';')[0]; csrf.admin = r.j.data.csrf; check('login admin', r.j.ok);
+// --- aprobación previa al pago ---
+r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'pago_movil', reference:'0012345', bank:'Banesco', proof_data: PNG}] } }); check('pagar antes de la aprobación → 409', r.status === 409 && /aprobad/.test(r.j.error), JSON.stringify(r.j));
+r = await call('order-status?code=' + o2.code + '&phone=0414-5551234'); check('pedido esperando aprobación', r.j.data.awaiting_approval === true && r.j.data.can_pay === false);
+r = await call('admin/order/status', { method:'POST', admin:true, body:{ order_id:o2.order_id, status:'confirmed' } }); check('aprobar pedido', r.j.ok && r.j.data.history.at(-1).note.includes('Ya puedes realizar el pago'), JSON.stringify(r.j).slice(0,200));
+r = await call('order-status?code=' + o2.code + '&phone=0414-5551234'); check('tras aprobar puede pagar', r.j.data.approved === true && r.j.data.can_pay === true);
+r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'pago_movil', bank:'Banesco'}] } }); check('pago móvil exige referencia', !r.j.ok && /referencia/i.test(r.j.error), JSON.stringify(r.j));
+r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'zelle', reference:'z1', proof_data:'data:text/html;base64,AAAA'}] } }); check('comprobante no válido rechazado', !r.j.ok && /JPG, PNG/.test(r.j.error), r.j.error);
+r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-9999999', payments:[{method:'efectivo_usd'}] } }); check('pagar con teléfono ajeno → 404', r.status === 404);
+r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'pago_movil', reference:'0012345', bank:'Banesco', proof_data: PNG}] } }); check('pago registrado tras aprobación', r.j.ok && r.j.data.payment_status === 'under_review', JSON.stringify(r.j));
+{ const f2 = q1("SELECT path, mime FROM files WHERE path LIKE 'proofs/%'"); check('comprobante guardado', f2 && f2.mime === 'image/png' && f2.path.startsWith(`proofs/${o2.code}-p1-`), JSON.stringify(f2)); }
+r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'efectivo_usd'}] } }); check('no se paga dos veces → 409', r.status === 409);
+r = await call('order-status?code=' + o2.code + '&phone=0414-5551234'); check('seguimiento: ya pagó, no puede pagar otra vez', r.j.data.can_pay === false && r.j.data.payments.length === 1);
 r = await call('admin/dashboard', { admin:true }); check('dashboard', r.j.ok && r.j.data.today.orders_count >= 3 && r.j.data.pending_orders >= 3 && r.j.data.customers === 1 && Array.isArray(r.j.data.recent_orders) && r.j.data.exchange_rate === 40 && r.j.data.top_products.length > 0, JSON.stringify(r.j).slice(0,400));
 r = await call('admin/orders', { admin:true }); check('lista de pedidos', r.j.ok && r.j.data.length >= 3 && r.j.data[0].status_label && r.j.data[0].type_label, JSON.stringify(r.j).slice(0,200));
-r = await call('admin/orders?status=confirmed', { admin:true }); check('filtro por estado', r.j.ok && r.j.data.length === 0);
+r = await call('admin/orders?status=confirmed', { admin:true }); check('filtro por estado', r.j.ok && r.j.data.length === 1 && r.j.data[0].code === o2.code);
 r = await call('admin/orders?q=' + o2.code, { admin:true }); check('búsqueda de pedidos', r.j.ok && r.j.data.length === 1 && r.j.data[0].code === o2.code);
 r = await call('admin/order?id=' + o2.order_id, { admin:true }); check('detalle del pedido', r.j.ok && r.j.data.payments[0].proof_url.startsWith('/uploads/proofs/') && r.j.data.items.length === 1);
 r = await call('admin/order/whatsapp?id=' + o2.order_id, { admin:true }); check('comanda por WhatsApp', r.j.ok && r.j.data.url.includes('wa.me') && r.j.data.message.includes('Comprobante cargado') && r.j.data.message.includes('Dirección: Calle 5'), r.j.data && r.j.data.message);

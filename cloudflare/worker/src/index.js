@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.1.3-cf7';
+const VERSION = '1.2.0-cf8';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -798,6 +798,7 @@ const slugify = text => { let t = String(text).trim().toLowerCase().normalize('N
 function whatsappComanda(order, s) {
   const L = [];
   L.push('*TORO GALLO · NUEVO PEDIDO*', `Pedido: *${order.code || ''}*`, `Tipo: ${ORDER_TYPES[order.order_type] || order.order_type}`, `Cliente: ${order.customer_name || ''}`, `Teléfono: ${order.customer_phone || ''}`);
+  if (order.status === 'pending_confirmation') L.push('Estado: *Pendiente de aprobación* (confirmar disponibilidad)');
   if (order.customer_cedula) L.push(`Cédula: ${order.customer_cedula}`);
   L.push('');
   if (order.order_type === 'delivery') {
@@ -830,7 +831,8 @@ function whatsappComanda(order, s) {
     if (p.proof_path) label += ' · Comprobante cargado';
     L.push(label);
   }
-  L.push(`Estado del pago: ${PAYMENT_STATUS[order.payment_status || 'pending'] || order.payment_status}`);
+  if (!(order.payments || []).length) L.push('El pago se habilita cuando el local apruebe el pedido.');
+  else L.push(`Estado del pago: ${PAYMENT_STATUS[order.payment_status || 'pending'] || order.payment_status}`);
   if (order.notes) L.push('', `Nota del pedido: ${order.notes}`);
   L.push('', String(s.whatsapp_order_footer || '¡Gracias por elegir TORO GALLO desde 1979!'));
   return L.join('\n');
@@ -1080,7 +1082,8 @@ async function createOrder(DB, request, payload) {
     guests = safeInt(payload.dinein_guests ?? 0, 0, 80);
   }
   const total = money(subtotal + deliveryFee);
-  const pay = await preparePayments(DB, payload.payments, total, rate, s);
+  // El pago se habilita solo cuando el local aprueba el pedido (acción order-pay).
+  const pay = { items: [], order_payment_status: 'pending' };
   const code = await generateOrderCode(DB);
   const proofs = pay.items.map(p => (p.proof_data ? decodeProof(p.proof_data) : null));
   const notes = mbSub(String(payload.notes ?? '').trim(), 800);
@@ -1136,7 +1139,9 @@ async function publicOrder(DB, code, phone) {
   const order = await DB.prepare('SELECT * FROM orders WHERE code = ? AND customer_phone_normalized = ? LIMIT 1').bind(String(code).trim().toUpperCase(), n).first();
   if (!order) throw new ApiError('No encontramos un pedido con esos datos.', 404);
   const f = await hydrateOrder(DB, order);
-  return { code: f.code, status: f.status, status_label: f.status_label, payment_status: f.payment_status, payment_status_label: f.payment_status_label, order_type: f.order_type, type_label: f.type_label,
+  const approved = PAYABLE.includes(f.status); const livePay = f.payments.filter(p => p.status !== 'rejected');
+  return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation', can_pay: approved && !livePay.length && f.status !== 'delivered', pay_rejected: approved && !livePay.length && f.payments.length > 0,
+    status: f.status, status_label: f.status_label, payment_status: f.payment_status, payment_status_label: f.payment_status_label, order_type: f.order_type, type_label: f.type_label,
     customer_name: f.customer_name, subtotal: f.subtotal, delivery_fee: f.delivery_fee, total_usd: f.total_usd, total_bs: f.total_bs, exchange_rate: f.exchange_rate,
     delivery_zone_name: f.delivery_zone_name, delivery_address: f.delivery_address, delivery_status: f.delivery_status, delivery_status_label: f.delivery_status_label,
     driver_name: f.driver ? f.driver.name : null,
@@ -1145,6 +1150,41 @@ async function publicOrder(DB, code, phone) {
     items: f.items.map(i => ({ product_name: i.product_name, variant_name: i.variant_name, quantity: i.quantity, line_total: i.line_total, options: i.options, notes: i.notes })),
     payments: f.payments.map(p => ({ method: p.method, method_label: METHOD_LABEL[p.method] || p.method, amount_usd: p.amount_usd, status: p.status, status_label: PAYMENT_STATUS[['under_review', 'verified', 'rejected'].includes(p.status) ? p.status : 'pending'] })),
     history: f.history.map(h => ({ status: h.status, status_label: ORDER_STATUS[h.status] || h.status, note: h.note, created_at: h.created_at })) };
+}
+const PAYABLE = ['confirmed', 'preparing', 'ready', 'on_the_way', 'delivered'];
+async function payOrder(DB, request, payload) {
+  const ip = request.headers.get('CF-Connecting-IP') || 'local'; const rlKey = `pay:${ip}`; const nowS = Math.floor(Date.now() / 1000);
+  const rl = await DB.prepare('SELECT count, until FROM login_attempts WHERE key = ?').bind(rlKey).first();
+  if (rl && rl.until > nowS && rl.count >= 30) throw new ApiError('Demasiados intentos de pago. Escríbenos por WhatsApp para ayudarte.', 429);
+  const code = String(payload.code ?? '').trim().toUpperCase(); const phoneN = phoneNormalized(String(payload.phone ?? ''));
+  if (!code || phoneN.length < 10) throw new ApiError('Indica el código del pedido y el teléfono con el que lo hiciste.');
+  const order = await DB.prepare('SELECT * FROM orders WHERE code = ? AND customer_phone_normalized = ? LIMIT 1').bind(code, phoneN).first();
+  if (!order) throw new ApiError('No encontramos un pedido con esos datos.', 404);
+  if (order.status === 'cancelled') throw new ApiError('Este pedido fue cancelado.', 409);
+  if (order.status === 'pending_confirmation') throw new ApiError('Tu pedido aún no ha sido aprobado. Cuando el local confirme la disponibilidad podrás pagar.', 409);
+  if (order.status === 'delivered') throw new ApiError('Este pedido ya fue entregado.', 409);
+  const live = await DB.prepare("SELECT COUNT(*) AS n FROM payments WHERE order_id = ? AND status != 'rejected'").bind(order.id).first();
+  if (live && +live.n > 0) throw new ApiError('Ya registraste el pago de este pedido. Estamos verificándolo.', 409);
+  const s = await settingsMap(DB); const total = Number(order.total_usd); const rate = Number(order.exchange_rate) > 0 ? Number(order.exchange_rate) : rateOf(s);
+  const pay = await preparePayments(DB, payload.payments, total, rate, s);
+  const proofs = pay.items.map(p => (p.proof_data ? decodeProof(p.proof_data) : null));
+  const ts = nowSql(); const stmts = [DB.prepare("DELETE FROM payments WHERE order_id = ? AND status = 'rejected'").bind(order.id)];
+  pay.items.forEach((p, idx) => {
+    let proofPath = null;
+    if (proofs[idx]) {
+      proofPath = `proofs/${order.code}-p${idx + 1}-${b64u(crypto.getRandomValues(new Uint8Array(4)))}.${proofs[idx].ext}`;
+      stmts.push(DB.prepare('INSERT INTO files (path, mime, data, created_at) VALUES (?, ?, ?, ?)').bind(proofPath, proofs[idx].mime, proofs[idx].b64, ts));
+    }
+    stmts.push(DB.prepare('INSERT INTO payments (order_id, method, account_id, account_label, amount_usd, amount_bs, reference, bank, phone, cedula, proof_path, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(order.id, p.method, p.account_id, p.account_label, p.amount_usd, money(p.amount_usd * rate), p.reference || null, p.bank || null, p.phone || null, p.cedula || null, proofPath, p.status, ts));
+  });
+  stmts.push(DB.prepare('UPDATE orders SET payment_status = ?, updated_at = ? WHERE id = ?').bind(pay.order_payment_status, ts, order.id));
+  stmts.push(DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(order.id, order.status, mbSub(`Cliente registró su pago (${pay.items.map(p => METHOD_LABEL[p.method] || p.method).join(' + ')}).`, 300), 'Cliente', ts));
+  await DB.batch(stmts);
+  const count = rl && rl.until > nowS ? rl.count + 1 : 1; const until = rl && rl.until > nowS ? rl.until : nowS + 600;
+  await DB.prepare('INSERT INTO login_attempts (key, count, until) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count, until = excluded.until').bind(rlKey, count, until).run();
+  return { code: order.code, payment_status: pay.order_payment_status, payment_status_label: PAYMENT_STATUS[pay.order_payment_status] };
 }
 async function loyaltyLookup(DB, phone) {
   const n = phoneNormalized(phone);
@@ -1157,6 +1197,7 @@ const customerByPhone = async (DB, phone) => { const n = phoneNormalized(phone);
 async function handlePublic(action, request, env) {
   const DB = env.DB; const method = request.method; const q = new URL(request.url).searchParams;
   if (action === 'order' && method === 'POST') return ok(await createOrder(DB, request, await jsonBody(request)));
+  if (action === 'order-pay' && method === 'POST') return ok(await payOrder(DB, request, await jsonBody(request)));
   if (action === 'order-status') return method === 'GET' ? ok(await publicOrder(DB, String(q.get('code') ?? ''), String(q.get('phone') ?? ''))) : fail('Método no permitido.', 405);
   if (action === 'loyalty') return method === 'GET' ? ok(await loyaltyLookup(DB, String(q.get('phone') ?? ''))) : fail('Método no permitido.', 405);
   if (action === 'geo/reverse') {
@@ -1306,7 +1347,7 @@ async function updateOrderStatus(DB, orderId, newStatus, admin, note = '') {
   if (newStatus === 'cancelled' && +order.inventory_deducted === 1) stmts.push(...await restoreStatements(DB, order, admin.id, ts));
   stmts.push(DB.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').bind(newStatus, ts, orderId));
   stmts.push(DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(orderId, newStatus, mbSub(String(note).trim() || `Estado actualizado a ${ORDER_STATUS[newStatus]}.`, 300), admin.name, ts));
+    .bind(orderId, newStatus, mbSub(String(note).trim() || (newStatus === 'confirmed' ? `Pedido aprobado por ${admin.name}: hay disponibilidad. Ya puedes realizar el pago.` : `Estado actualizado a ${ORDER_STATUS[newStatus]}.`), 300), admin.name, ts));
   if (newStatus === 'delivered') stmts.push(...await awardLoyalty(DB, order, admin.name));
   await DB.batch(stmts);
   return getOrderById(DB, orderId);

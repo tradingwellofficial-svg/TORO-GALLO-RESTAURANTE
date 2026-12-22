@@ -1542,7 +1542,7 @@
                         <div class="checkout-error ${c.error ? 'is-visible' : ''}" id="checkoutError">${esc(c.error)}</div>
                         ${checkoutTypeSection()}
                         ${checkoutCustomerSection()}
-                        ${checkoutPaymentSection()}
+                        ${checkoutApprovalNoticeHTML()}
                         <section class="checkout-section" style="margin-bottom:0">
                             <div class="checkout-section-head">
                                 <div class="checkout-section-title"><span class="checkout-step-num">4</span>¿Algo más?</div>
@@ -1918,6 +1918,17 @@
         `;
     }
 
+    function checkoutApprovalNoticeHTML() {
+        return `
+            <section class="checkout-section">
+                <div class="checkout-section-head"><div class="checkout-section-title"><span class="checkout-step-num">3</span>¿Cómo sigue tu pedido?</div></div>
+                <div class="checkout-info-banner is-green" style="margin-bottom:8px"><span>1️⃣</span><span>Envías tu pedido y la comanda llega por WhatsApp a TORO GALLO.</span></div>
+                <div class="checkout-info-banner is-green" style="margin-bottom:8px"><span>2️⃣</span><span>El local confirma que hay disponibilidad y <strong>aprueba tu pedido</strong>.</span></div>
+                <div class="checkout-info-banner is-green" style="margin-bottom:0"><span>3️⃣</span><span>Con tu pedido aprobado, entras a <strong>Seguir mi pedido</strong> y realizas el pago. No pagues antes de la aprobación.</span></div>
+            </section>
+        `;
+    }
+
     function checkoutPaymentSection() {
         const c = TG.checkout;
         const methods = enabledPaymentMethods();
@@ -2134,10 +2145,10 @@
                 <div class="summary-rate"><span>Tasa del día</span><strong>Bs ${new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(rate())} / USD</strong></div>
                 <div class="summary-secure">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-                    <span>Tu pedido se envía al equipo de TORO GALLO. El pago digital queda en revisión hasta validar la referencia.</span>
+                    <span>Tu pedido se envía a TORO GALLO para confirmar disponibilidad. El pago se habilita cuando lo aprueben.</span>
                 </div>
                 <button type="button" class="btn btn-primary" data-checkout-submit ${c.submitting ? 'disabled' : ''}>
-                    ${c.submitting ? '<span class="loading-spinner"></span> Enviando pedido…' : `Confirmar pedido · ${usd(totals.total)}`}
+                    ${c.submitting ? '<span class="loading-spinner"></span> Enviando pedido…' : `Enviar pedido · ${usd(totals.total)}`}
                 </button>
                 <div class="summary-trust"><span>Datos protegidos</span><span>Comanda por WhatsApp</span></div>
             </aside>
@@ -2220,20 +2231,6 @@
         }
         if (c.type === 'dinein' && !c.dinein_table.trim()) return 'Indica el número o nombre de tu mesa.';
         if (!c.terms) return 'Confirma que tus datos son correctos para continuar.';
-        if (!c.payments.length) return 'Selecciona un método de pago.';
-        const totals = checkoutTotals();
-        for (const payment of c.payments) {
-            if (['pago_movil', 'zelle', 'c2p'].includes(payment.method) && !payment.reference.trim()) {
-                return `Indica la referencia de ${PAYMENT_META[payment.method]?.label || 'tu pago'}.`;
-            }
-            if (!payment.amount_usd && c.mixed) return 'Asigna el monto de cada método de pago.';
-        }
-        if (c.mixed && c.payments.length > 1) {
-            const sum = c.payments.reduce((total, payment) => total + safeNumber(payment.amount_usd), 0);
-            if (Math.abs(sum - totals.total) > 0.02) {
-                return `La suma de los pagos (${usd(sum)}) no coincide con el total (${usd(totals.total)}).`;
-            }
-        }
         return null;
     }
 
@@ -2263,16 +2260,7 @@
             dinein_table: c.type === 'dinein' ? c.dinein_table.trim() : '',
             dinein_guests: c.type === 'dinein' ? safeNumber(c.dinein_guests, 2) : null,
             notes: c.notes.trim(),
-            payments: c.payments.map(payment => ({
-                method: payment.method,
-                account_id: payment.account_id || null,
-                amount_usd: safeNumber(payment.amount_usd),
-                reference: payment.reference.trim(),
-                bank: payment.bank.trim(),
-                phone: payment.phone.trim(),
-                cedula: payment.cedula.trim(),
-                proof_data: payment.proofData || null
-            }))
+            payments: []
         };
     }
 
@@ -2320,7 +2308,7 @@
             c.submitting = false;
             if (button) {
                 button.disabled = false;
-                button.innerHTML = 'Confirmar pedido';
+                button.innerHTML = 'Enviar pedido';
             }
             showCheckoutError(error.message);
         }
@@ -2341,8 +2329,8 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>
                 </div>
                 <span class="section-kicker">Pedido recibido</span>
-                <h2>¡Gracias,<br>ya estamos en eso!</h2>
-                <p>Tu comanda entró a la cocina. Te contactaremos por WhatsApp para confirmar los detalles y el pago.</p>
+                <h2>¡Pedido enviado!<br>Falta la aprobación</h2>
+                <p>Enviamos tu comanda a TORO GALLO por WhatsApp. El local confirmará la disponibilidad y <strong>aprobará tu pedido</strong>; entonces podrás pagar desde <strong>Seguir mi pedido</strong>.</p>
                 <div class="success-code-box">
                     <span>Tu código de pedido</span>
                     <strong>${esc(order.code)}</strong>
@@ -2351,16 +2339,13 @@
                     <span>Total: <strong>${usd(totals.total)}</strong></span>
                     <span>Bs: <strong>${bs(totals.totalBs)}</strong></span>
                 </div>
-                ${order.payment_status === 'under_review' ? `
-                    <div class="success-payment-note"><span>🕒</span><span>Tu pago digital quedó <strong>en revisión</strong>. Validaremos la referencia y te avisaremos por WhatsApp.</span></div>
-                ` : `
-                    <div class="success-payment-note"><span>💵</span><span>El pago se coordina al entregar. Ten listo el monto o el punto de venta.</span></div>
-                `}
+                <div class="success-payment-note"><span>⏳</span><span>Todavía <strong>no hagas el pago</strong>. Te avisaremos cuando tu pedido sea aprobado.</span></div>
                 <div class="success-actions">
                     <a class="btn success-wa" href="${esc(order.whatsapp_url || '#')}" target="_blank" rel="noopener" data-success-wa>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-12.5 7.4L3 21l2.2-5.2A8.5 8.5 0 1 1 21 11.5Z"/><path d="M8.4 7.9c.2-.4.5-.4.7-.4h.6c.2 0 .5 0 .7.5l1 2.4c.1.2.2.5 0 .8l-.7.8c-.2.2-.2.4 0 .7.4.7 1.1 1.4 1.9 1.9.3.2.5.2.7 0l.8-.9c.2-.3.5-.2.7-.1l2.3 1c.3.1.5.3.5.5 0 .3-.2 1.5-.9 2-.6.5-1.4.7-2.3.5-2.7-.6-5.8-3.7-6.4-6.4-.2-.9 0-1.7.4-2.3Z"/></svg>
                         Enviar comanda por WhatsApp
                     </a>
+                    <button type="button" class="btn btn-outline" style="width:100%" data-order-image="${esc(order.code)}">Enviar imagen del pedido por WhatsApp</button>
                     <div class="success-actions-secondary">
                         <button type="button" class="btn btn-outline" data-track-order="${esc(order.code)}">Seguir mi pedido</button>
                         <button type="button" class="btn btn-outline" data-success-copy="${esc(order.code)}">Copiar código</button>
@@ -2378,6 +2363,299 @@
             }
         }, 320);
     }
+
+    /* ================= Imagen de la orden, comprobante y pago diferido ================= */
+
+    function phoneForCode(code) {
+        if (TG.lastOrder && TG.lastOrder.code === code && TG.lastOrder.phone) return TG.lastOrder.phone;
+        const saved = (TG.savedOrders || []).find(order => order.code === code);
+        if (saved && saved.phone) return saved.phone;
+        return $('#trackerPhone')?.value || TG.trackPhone || defaultCustomer().phone || '';
+    }
+
+    function wrapLines(ctx, text, maxWidth) {
+        const words = String(text || '').split(/\s+/).filter(Boolean);
+        const lines = [];
+        let line = '';
+        for (const word of words) {
+            const next = line ? `${line} ${word}` : word;
+            if (ctx.measureText(next).width > maxWidth && line) { lines.push(line); line = word; } else line = next;
+        }
+        if (line) lines.push(line);
+        return lines;
+    }
+
+    function renderOrderCanvas(o) {
+        const W = 800, PAD = 40, FONT = 'Arial, Helvetica, sans-serif';
+        const canvas = document.createElement('canvas');
+        canvas.width = W; canvas.height = 7000;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, 7000);
+        ctx.textBaseline = 'alphabetic';
+        const put = (txt, x, size, weight, color, align = 'left', y0 = y) => {
+            ctx.font = `${weight} ${size}px ${FONT}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(String(txt), x, y0);
+        };
+        let y = 0;
+        ctx.fillStyle = '#1b1410'; ctx.fillRect(0, 0, W, 132);
+        put('TORO GALLO', PAD, 40, 800, '#f0b54d', 'left', 62);
+        put('Bar Restaurant · Yaritagua, Yaracuy', PAD, 18, 600, '#e9dccb', 'left', 96);
+        put('COMPROBANTE DE PEDIDO', W - PAD, 20, 800, '#f0b54d', 'right', 62);
+        put(formatDate(o.created_at), W - PAD, 16, 600, '#e9dccb', 'right', 96);
+        y = 184;
+        put(`Pedido ${o.code}`, PAD, 34, 800, '#1b1410');
+        y += 36;
+        put(`Estado: ${o.status_label}   ·   Pago: ${o.payment_status_label}`, PAD, 18, 700, '#8a5a00');
+        y += 34;
+        const line = () => { ctx.fillStyle = '#e4dccf'; ctx.fillRect(PAD, y, W - PAD * 2, 2); y += 26; };
+        line();
+        const info = (label, value) => {
+            if (!value) return;
+            put(label, PAD, 16, 700, '#7a6a58');
+            ctx.font = `600 18px ${FONT}`;
+            const lines = wrapLines(ctx, value, W - PAD * 2 - 170);
+            lines.forEach((l, i) => { put(l, PAD + 170, 18, 600, '#1b1410', 'left', y + i * 24); });
+            y += Math.max(1, lines.length) * 24 + 8;
+        };
+        info('Cliente', o.customer_name);
+        info('Tipo', o.type_label);
+        if (o.order_type === 'delivery') { info('Zona', o.delivery_zone_name); info('Dirección', o.delivery_address); }
+        if (o.order_type === 'pickup') info('Hora de retiro', o.requested_time);
+        if (o.order_type === 'dinein') info('Mesa', o.dinein_table);
+        y += 6; line();
+        put('DETALLE', PAD, 16, 800, '#7a6a58'); y += 30;
+        for (const item of o.items || []) {
+            const title = `${item.quantity}x ${item.product_name}${item.variant_name ? ` (${item.variant_name})` : ''}`;
+            ctx.font = `700 19px ${FONT}`;
+            const lines = wrapLines(ctx, title, W - PAD * 2 - 130);
+            lines.forEach((l, i) => put(l, PAD, 19, 700, '#1b1410', 'left', y + i * 25));
+            put(usd(item.line_total), W - PAD, 19, 700, '#1b1410', 'right', y);
+            y += lines.length * 25;
+            const grouped = {};
+            for (const op of item.options || []) (grouped[op.group_name] ||= []).push(op.option_name);
+            for (const [g, names] of Object.entries(grouped)) {
+                ctx.font = `500 15px ${FONT}`;
+                wrapLines(ctx, `${g}: ${names.join(', ')}`, W - PAD * 2 - 40).forEach(l => { put(l, PAD + 18, 15, 500, '#6b5b4a'); y += 21; });
+            }
+            if (item.notes) { ctx.font = `500 15px ${FONT}`; wrapLines(ctx, `Nota: ${item.notes}`, W - PAD * 2 - 40).forEach(l => { put(l, PAD + 18, 15, 500, '#6b5b4a'); y += 21; }); }
+            y += 12;
+        }
+        line();
+        const amount = (label, value, strong) => { put(label, PAD, strong ? 22 : 18, strong ? 800 : 600, '#1b1410'); put(value, W - PAD, strong ? 24 : 18, strong ? 800 : 600, '#1b1410', 'right'); y += strong ? 38 : 30; };
+        amount('Subtotal', usd(o.subtotal));
+        if (Number(o.delivery_fee) > 0) amount('Delivery', usd(o.delivery_fee));
+        amount('TOTAL USD', usd(o.total_usd), true);
+        amount('TOTAL Bs', bs(o.total_bs), true);
+        put(`Tasa del pedido: Bs ${Number(o.exchange_rate || 0).toFixed(2)} por USD`, PAD, 15, 500, '#6b5b4a'); y += 30;
+        if ((o.payments || []).length) {
+            line(); put('PAGOS', PAD, 16, 800, '#7a6a58'); y += 28;
+            for (const p of o.payments) { put(`${p.method_label} · ${usd(p.amount_usd)}`, PAD, 18, 600, '#1b1410'); put(p.status_label, W - PAD, 16, 700, '#8a5a00', 'right'); y += 28; }
+        } else if (o.awaiting_approval) {
+            y += 4; put('Pedido pendiente de aprobación del local. El pago se habilita al aprobarse.', PAD, 15, 600, '#8a5a00'); y += 28;
+        }
+        line();
+        put('Documento informativo del pedido. No constituye factura fiscal.', W / 2, 14, 500, '#8a7a68', 'center'); y += 24;
+        put('¡Gracias por elegir TORO GALLO desde 1979!', W / 2, 16, 700, '#1b1410', 'center'); y += 20;
+        const out = document.createElement('canvas');
+        out.width = W; out.height = y + 24;
+        const octx = out.getContext('2d');
+        octx.fillStyle = '#ffffff'; octx.fillRect(0, 0, out.width, out.height);
+        octx.drawImage(canvas, 0, 0, W, out.height, 0, 0, W, out.height);
+        return out;
+    }
+
+    const canvasBlob = (canvas, type, quality) => new Promise((resolve, reject) => canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('No se pudo generar la imagen.'))), type, quality));
+
+    async function canvasToPdfBlob(canvas) {
+        const jpeg = new Uint8Array(await (await canvasBlob(canvas, 'image/jpeg', 0.92)).arrayBuffer());
+        const pw = 595.28, ph = Math.round(pw * canvas.height / canvas.width * 100) / 100;
+        const enc = new TextEncoder(); const parts = []; const offs = []; let len = 0;
+        const push = data => { const b = typeof data === 'string' ? enc.encode(data) : data; parts.push(b); len += b.length; };
+        const begin = n => { offs[n] = len; push(`${n} 0 obj\n`); };
+        push('%PDF-1.4\n');
+        begin(1); push('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+        begin(2); push('<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+        begin(3); push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`);
+        begin(4); push(`<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`); push(jpeg); push('\nendstream\nendobj\n');
+        const content = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+        begin(5); push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`);
+        const xref = len;
+        push('xref\n0 6\n0000000000 65535 f \n');
+        for (let n = 1; n <= 5; n++) push(`${String(offs[n]).padStart(10, '0')} 00000 n \n`);
+        push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+        return new Blob(parts, { type: 'application/pdf' });
+    }
+
+    function downloadBlob(blob, name) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    async function loadOrderForImage(code) {
+        const phone = phoneForCode(code);
+        if (digits(phone).length < 10) throw new Error('Abre "Seguir mi pedido" e indica tu teléfono para generar el comprobante.');
+        return api('order-status', { params: { code, phone }, quiet: true });
+    }
+
+    async function downloadInvoice(code, format) {
+        toast('Generando comprobante…');
+        try {
+            const order = await loadOrderForImage(code);
+            const canvas = renderOrderCanvas(order);
+            const base = `TORO-GALLO-${code}`;
+            if (format === 'pdf') downloadBlob(await canvasToPdfBlob(canvas), `${base}.pdf`);
+            else if (format === 'jpg') downloadBlob(await canvasBlob(canvas, 'image/jpeg', 0.92), `${base}.jpg`);
+            else downloadBlob(await canvasBlob(canvas, 'image/png'), `${base}.png`);
+            toast('Comprobante descargado.', 'success');
+        } catch (error) { toast(error.message || 'No se pudo generar el comprobante.', 'error'); }
+    }
+
+    async function shareOrderImage(code) {
+        try {
+            const order = await loadOrderForImage(code);
+            const blob = await canvasBlob(renderOrderCanvas(order), 'image/png');
+            const file = new File([blob], `TORO-GALLO-${code}.png`, { type: 'image/png' });
+            const number = digits(TG.settings?.whatsapp_number || TG_CONFIG.whatsapp);
+            if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+                try {
+                    await navigator.share({ files: [file], title: `Pedido ${code}`, text: `Pedido ${code} · TORO GALLO` });
+                    toast('En WhatsApp elige el chat de TORO GALLO para enviarla.', 'success');
+                } catch (error) { if (error && error.name !== 'AbortError') throw error; }
+                return;
+            }
+            downloadBlob(blob, `TORO-GALLO-${code}.png`);
+            toast('Imagen descargada. Adjúntala en el chat de WhatsApp de TORO GALLO.', 'success');
+            window.open(`https://wa.me/${number}?text=${encodeURIComponent(`Hola TORO GALLO, te envío la imagen de mi pedido ${code}.`)}`, '_blank', 'noopener');
+        } catch (error) { toast(error.message || 'No se pudo preparar la imagen.', 'error'); }
+    }
+
+    function invoiceButtonsHTML(code) {
+        return `
+            <div class="tracker-invoice" style="margin-top:14px;padding:14px;border:1px solid rgba(240,181,77,.25);border-radius:10px;background:rgba(240,181,77,.06)">
+                <div style="font-size:12px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--amber);margin-bottom:8px">Comprobante de tu pedido</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="button" class="btn btn-outline" style="flex:1;min-width:84px;font-size:13px;padding:10px" data-invoice="pdf" data-code="${esc(code)}">PDF</button>
+                    <button type="button" class="btn btn-outline" style="flex:1;min-width:84px;font-size:13px;padding:10px" data-invoice="png" data-code="${esc(code)}">PNG</button>
+                    <button type="button" class="btn btn-outline" style="flex:1;min-width:84px;font-size:13px;padding:10px" data-invoice="jpg" data-code="${esc(code)}">JPG</button>
+                </div>
+                <button type="button" class="btn btn-primary" style="width:100%;margin-top:8px;font-size:13px;padding:10px" data-order-image="${esc(code)}">Enviar imagen del pedido por WhatsApp</button>
+            </div>
+        `;
+    }
+
+    /* ---- Pago después de la aprobación ---- */
+
+    function startPayForm(order) {
+        const methods = enabledPaymentMethods();
+        if (!methods.length) { TG.payForm = null; return; }
+        const keep = TG.payForm && TG.payForm.code === order.code ? TG.payForm.payment : null;
+        TG.payForm = { code: order.code, phone: phoneForCode(order.code), total: Number(order.total_usd), payment: keep || { ...blankPayment(methods[0]), amount_usd: Number(order.total_usd) } };
+    }
+
+    function payFormHTML(order) {
+        const f = TG.payForm;
+        if (!f || f.code !== order.code) return '';
+        const methods = enabledPaymentMethods();
+        return `
+            <div class="payform" id="payFormRoot" style="margin-top:14px">
+                <div class="checkout-info-banner is-green"><span>✅</span><span><strong>¡Tu pedido fue aprobado!</strong> Hay disponibilidad. ${order.pay_rejected ? 'Tu pago anterior fue rechazado: regístralo de nuevo.' : 'Ahora puedes realizar el pago.'}</span></div>
+                <div class="payment-methods">
+                    ${methods.map(method => `
+                        <button type="button" class="payment-method ${f.payment.method === method ? 'is-active' : ''}" data-payform-method="${method}">
+                            <span class="payment-method-icon">${PAYMENT_META[method].icon}</span>
+                            <strong>${PAYMENT_META[method].label}</strong>
+                            <span>${PAYMENT_META[method].short}</span>
+                        </button>`).join('')}
+                </div>
+                ${paymentFieldsHTML(f.payment, 0, false)}
+                <button type="button" class="btn btn-primary" style="width:100%;margin-top:12px" data-payform-submit>Registrar pago · ${usd(f.total)}</button>
+            </div>
+        `;
+    }
+
+    function rerenderPayForm() {
+        const root = $('#payFormRoot');
+        if (!root || !TG.lastTrackedOrder) return;
+        const tmp = document.createElement('div');
+        tmp.innerHTML = payFormHTML(TG.lastTrackedOrder);
+        if (tmp.firstElementChild) root.replaceWith(tmp.firstElementChild);
+    }
+
+    async function submitPayForm(button) {
+        const f = TG.payForm;
+        if (!f || f.submitting) return;
+        const p = f.payment;
+        if (['pago_movil', 'zelle', 'c2p'].includes(p.method) && !String(p.reference || '').trim()) { toast(`Indica la referencia de ${PAYMENT_META[p.method].label}.`, 'error'); return; }
+        f.submitting = true;
+        const label = button.innerHTML;
+        button.disabled = true; button.innerHTML = '<span class="loading-spinner"></span> Enviando pago…';
+        try {
+            await api('order-pay', { method: 'POST', body: { code: f.code, phone: f.phone, payments: [{
+                method: p.method, account_id: p.account_id || null, amount_usd: f.total, reference: String(p.reference || '').trim(),
+                bank: String(p.bank || '').trim(), phone: String(p.phone || '').trim(), cedula: String(p.cedula || '').trim(), proof_data: p.proofData || null } ] } });
+            TG.payForm = null;
+            toast('Pago registrado. Lo verificaremos y te avisaremos.', 'success');
+            await trackOrder(f.code, f.phone);
+        } catch (error) {
+            f.submitting = false; button.disabled = false; button.innerHTML = label;
+            toast(error.message, 'error');
+        }
+    }
+
+    function scheduleTrackPoll(order) {
+        if (TG.trackTimer) { window.clearTimeout(TG.trackTimer); TG.trackTimer = null; }
+        if (!order || !order.awaiting_approval) return;
+        TG.trackTimer = window.setTimeout(async () => {
+            if (TG.currentModal !== 'tracker' || !$('#trackerResult')) return;
+            try {
+                const data = await api('order-status', { params: { code: order.code, phone: TG.trackPhone }, quiet: true });
+                if (!data.awaiting_approval) { toast('¡Tu pedido fue aprobado! Ya puedes pagar.', 'success'); await trackOrder(order.code, TG.trackPhone); return; }
+                scheduleTrackPoll(data);
+            } catch { scheduleTrackPoll(order); }
+        }, 15000);
+    }
+
+    document.addEventListener('click', event => {
+        const t = event.target;
+        if (!(t instanceof Element)) return;
+        const inv = t.closest('[data-invoice]');
+        if (inv) { event.preventDefault(); downloadInvoice(inv.dataset.code, inv.dataset.invoice); return; }
+        const img = t.closest('[data-order-image]');
+        if (img) { event.preventDefault(); shareOrderImage(img.dataset.orderImage); return; }
+        const m = t.closest('[data-payform-method]');
+        if (m && TG.payForm) {
+            event.preventDefault();
+            const method = m.dataset.payformMethod;
+            TG.payForm.payment = { ...blankPayment(method), amount_usd: TG.payForm.total };
+            rerenderPayForm();
+            return;
+        }
+        const sub = t.closest('[data-payform-submit]');
+        if (sub) { event.preventDefault(); submitPayForm(sub); }
+    });
+    document.addEventListener('input', event => {
+        const t = event.target;
+        if (!(t instanceof HTMLElement) || !TG.payForm || !t.closest('#payFormRoot')) return;
+        const field = t.dataset.payField;
+        if (field) TG.payForm.payment[field] = t.value;
+    });
+    document.addEventListener('change', async event => {
+        const t = event.target;
+        if (!(t instanceof HTMLElement) || !TG.payForm || !t.closest('#payFormRoot')) return;
+        if (t.dataset.payAccount !== undefined) { TG.payForm.payment.account_id = Number(t.value); rerenderPayForm(); return; }
+        if (t.dataset.payProof !== undefined) {
+            const file = t.files && t.files[0];
+            if (!file) return;
+            try {
+                TG.payForm.payment.proofData = await readFileAsDataUrl(file);
+                TG.payForm.payment.proofName = file.name;
+                const zone = t.closest('.upload-zone');
+                if (zone) { zone.classList.add('is-uploaded'); const span = zone.querySelector('span'); if (span) span.innerHTML = `<strong>${esc(file.name)}</strong> · listo para enviar`; }
+                toast('Comprobante cargado.', 'success');
+            } catch (error) { t.value = ''; toast(error.message, 'error'); }
+        }
+    });
 
     /* ================= Order tracking ================= */
 
@@ -2440,7 +2718,10 @@
         try {
             const data = await api('order-status', { params: { code, phone } });
             TG.lastTrackedOrder = data;
+            TG.trackPhone = phone;
+            if (data.can_pay) startPayForm({ ...data, phone }); else TG.payForm = null;
             result.innerHTML = trackerResultHTML(data);
+            scheduleTrackPoll(data);
         } catch (error) {
             result.innerHTML = `
                 <div class="tracker-placeholder">
@@ -2498,6 +2779,9 @@
                         <span>Pago · ${esc(order.payment_status_label)}</span>
                         <strong>${esc(order.type_label)}</strong>
                     </div>
+                    ${order.awaiting_approval ? `<div class="checkout-info-banner is-warning" style="margin-top:14px"><span>⏳</span><span><strong>Esperando aprobación del local.</strong> Estamos confirmando la disponibilidad. Esta pantalla se actualiza sola; no pagues todavía.</span></div>` : ''}
+                    ${order.can_pay ? payFormHTML(order) : ''}
+                    ${invoiceButtonsHTML(order.code)}
                     ${order.status === 'delivered' ? `
                     <div class="tracker-review-invite" style="margin-top:14px;padding:14px;border:1px solid rgba(240,181,77,.25);border-radius:10px;background:rgba(240,181,77,.08)">
                         <div style="font-size: 12px;font-weight: 800;letter-spacing:.1em;text-transform:uppercase;color:var(--amber);margin-bottom:8px">¿Cómo estuvo tu pedido?</div>
