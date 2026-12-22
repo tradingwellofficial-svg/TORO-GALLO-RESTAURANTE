@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.2.0-cf8';
+const VERSION = '1.2.1-cf9';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -1621,7 +1621,7 @@ async function serveStatic(request, url) {
   const hasCache = typeof caches !== 'undefined' && caches.default;
   const staleKey = new Request(`https://stale.torogallo.internal${path}`);
   let upstream = null;
-  try { upstream = await fetch(`${STATIC_BASE}${path}`, { cf: { cacheTtl: 900, cacheEverything: true }, signal: AbortSignal.timeout(10000) }); } catch (_) { upstream = null; }
+  try { upstream = await fetch(`${STATIC_BASE}${path}?cb=${VERSION}`, { cf: { cacheTtl: (ext === 'html' || path === '/sw.js') ? 60 : 900, cacheEverything: true }, signal: AbortSignal.timeout(10000) }); } catch (_) { upstream = null; }
   if (upstream && upstream.ok) {
     if (hasCache) { try { await caches.default.put(staleKey, new Response(upstream.clone().body, { headers: { 'Cache-Control': 'public, max-age=2592000' } })); } catch (_) {} }
   } else if (upstream && upstream.status === 404) {
