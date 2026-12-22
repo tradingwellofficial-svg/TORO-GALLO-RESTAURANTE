@@ -2417,7 +2417,22 @@
                 return;
             }
             const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onload = () => {
+                const raw = String(reader.result || '');
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+                        const canvas = document.createElement('canvas');
+                        canvas.width = Math.max(1, Math.round(img.width * scale));
+                        canvas.height = Math.max(1, Math.round(img.height * scale));
+                        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                        resolve(canvas.toDataURL('image/jpeg', 0.82));
+                    } catch (e) { resolve(raw); }
+                };
+                img.onerror = () => resolve(raw);
+                img.src = raw;
+            };
             reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
             reader.readAsDataURL(file);
         });
