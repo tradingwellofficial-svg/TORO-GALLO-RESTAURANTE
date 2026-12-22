@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.1.3-cf4';
+const VERSION = '1.1.3-cf5';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -1584,6 +1584,8 @@ async function serveStatic(request, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/admin' || url.pathname === '/transporte') return Response.redirect(`${url.origin}${url.pathname}/`, 301);
+    if (url.pathname === '/index.php' || url.pathname === '/admin/index.php' || url.pathname === '/transporte/index.php') return Response.redirect(`${url.origin}${url.pathname.replace(/index\.php$/, '')}`, 301);
     if (url.pathname.startsWith('/uploads/')) return serveUpload(request, env, url);
     if (url.pathname === '/api/index.php' || url.pathname === '/api' || url.pathname === '/api/') return handleApi(request, env);
     if (request.method !== 'GET' && request.method !== 'HEAD') return fail('Método no permitido.', 405);

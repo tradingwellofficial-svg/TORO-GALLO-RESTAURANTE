@@ -252,6 +252,21 @@
         }, 3600);
     }
 
+    /* Reintenta ante cortes de red momentáneos (solo lecturas y el inicio de sesión,
+       que son seguros de repetir; nunca reenvía pedidos ni cambios). */
+    async function fetchRetry(url, config) {
+        const safe = String(config.method || 'GET').toUpperCase() === 'GET' || /login/i.test(url);
+        const waits = safe ? [500, 1500] : [];
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return await fetch(url, config);
+            } catch (error) {
+                if (attempt >= waits.length) throw error;
+                await new Promise(resolve => window.setTimeout(resolve, waits[attempt]));
+            }
+        }
+    }
+
     async function api(action, options = {}) {
         const { method = 'GET', body = null, quiet = false, params = null } = options;
         const config = {
@@ -271,7 +286,7 @@
         }
         let response;
         try {
-            response = await fetch(url.toString(), config);
+            response = await fetchRetry(url.toString(), config);
         } catch (error) {
             if (!quiet) toast('No pudimos conectar. Revisa tu conexión.', 'error');
             throw new Error('Sin conexión con el servidor.');
