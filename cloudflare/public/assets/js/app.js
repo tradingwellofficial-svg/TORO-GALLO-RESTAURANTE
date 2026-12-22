@@ -2530,6 +2530,47 @@
         } catch (error) { toast(error.message || 'No se pudo preparar la imagen.', 'error'); }
     }
 
+    async function sendPaymentToWhatsApp(code) {
+        try {
+            const order = await loadOrderForImage(code);
+            const pays = (order.payments || []).filter(p => p.status !== 'rejected');
+            const lines = ['*TORO GALLO · PAGO DEL PEDIDO*', `Pedido: *${order.code}*`, `Cliente: ${order.customer_name}`];
+            pays.forEach(p => lines.push(`${p.method_label}: ${usd(p.amount_usd)}${p.reference ? ` · Ref. ${p.reference}` : ''}`));
+            lines.push(`Total: ${usd(order.total_usd)} / ${bs(order.total_bs)}`, 'Te envío la captura de mi pago.');
+            const text = lines.join('\n');
+            const number = digits(TG.settings?.whatsapp_number || TG_CONFIG.whatsapp);
+            const proof = TG.lastPayProof && TG.lastPayProof.code === code ? TG.lastPayProof : null;
+            if (proof) {
+                const blob = await (await fetch(proof.dataUrl)).blob();
+                const ext = blob.type === 'application/pdf' ? 'pdf' : blob.type === 'image/png' ? 'png' : 'jpg';
+                const file = new File([blob], `Pago-${code}.${ext}`, { type: blob.type });
+                if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+                    try {
+                        await navigator.share({ files: [file], title: `Pago ${code}`, text });
+                        toast('En WhatsApp elige el chat de TORO GALLO para enviarla.', 'success');
+                    } catch (error) { if (error && error.name !== 'AbortError') throw error; }
+                    return;
+                }
+                downloadBlob(blob, file.name);
+                toast('Captura descargada. Adjúntala en el chat de WhatsApp.', 'success');
+            } else {
+                toast('Adjunta la captura de tu pago en el chat de WhatsApp.');
+            }
+            window.open(`https://wa.me/${number}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+        } catch (error) { toast(error.message || 'No se pudo preparar el envío.', 'error'); }
+    }
+
+    function sendPaymentBoxHTML(order) {
+        const pending = (order.payments || []).some(p => p.status !== 'rejected' && p.status !== 'verified');
+        if (!pending) return '';
+        return `
+            <div class="checkout-info-banner is-green" style="margin-top:14px;display:block">
+                <div style="margin-bottom:8px"><strong>📲 Último paso:</strong> envía la captura de tu pago por WhatsApp para que lo validemos más rápido.</div>
+                <button type="button" class="btn btn-primary" style="width:100%;font-size:13px;padding:10px" data-send-payment="${esc(order.code)}">Enviar captura de pago por WhatsApp</button>
+            </div>
+        `;
+    }
+
     function invoiceButtonsHTML(code) {
         return `
             <div class="tracker-invoice" style="margin-top:14px;padding:14px;border:1px solid rgba(240,181,77,.25);border-radius:10px;background:rgba(240,181,77,.06)">
@@ -2594,6 +2635,7 @@
             await api('order-pay', { method: 'POST', body: { code: f.code, phone: f.phone, payments: [{
                 method: p.method, account_id: p.account_id || null, amount_usd: f.total, reference: String(p.reference || '').trim(),
                 bank: String(p.bank || '').trim(), phone: String(p.phone || '').trim(), cedula: String(p.cedula || '').trim(), proof_data: p.proofData || null } ] } });
+            TG.lastPayProof = p.proofData ? { code: f.code, dataUrl: p.proofData } : null;
             TG.payForm = null;
             toast('Pago registrado. Lo verificaremos y te avisaremos.', 'success');
             await trackOrder(f.code, f.phone);
@@ -2631,6 +2673,8 @@
             rerenderPayForm();
             return;
         }
+        const sp = t.closest('[data-send-payment]');
+        if (sp) { event.preventDefault(); sendPaymentToWhatsApp(sp.dataset.sendPayment); return; }
         const sub = t.closest('[data-payform-submit]');
         if (sub) { event.preventDefault(); submitPayForm(sub); }
     });
@@ -2781,6 +2825,7 @@
                     </div>
                     ${order.awaiting_approval ? `<div class="checkout-info-banner is-warning" style="margin-top:14px"><span>⏳</span><span><strong>Esperando aprobación del local.</strong> Estamos confirmando la disponibilidad. Esta pantalla se actualiza sola; no pagues todavía.</span></div>` : ''}
                     ${order.can_pay ? payFormHTML(order) : ''}
+                    ${sendPaymentBoxHTML(order)}
                     ${invoiceButtonsHTML(order.code)}
                     ${order.status === 'delivered' ? `
                     <div class="tracker-review-invite" style="margin-top:14px;padding:14px;border:1px solid rgba(240,181,77,.25);border-radius:10px;background:rgba(240,181,77,.08)">

@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.2.1-cf9';
+const VERSION = '1.2.2-cf10';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -1148,7 +1148,7 @@ async function publicOrder(DB, code, phone) {
     delivery_events: f.delivery_events.map(e => ({ stage: e.stage, stage_label: e.stage_label, note: e.note, created_at: e.created_at, driver_name: e.driver_name })),
     requested_time: f.requested_time, dinein_table: f.dinein_table, created_at: f.created_at,
     items: f.items.map(i => ({ product_name: i.product_name, variant_name: i.variant_name, quantity: i.quantity, line_total: i.line_total, options: i.options, notes: i.notes })),
-    payments: f.payments.map(p => ({ method: p.method, method_label: METHOD_LABEL[p.method] || p.method, amount_usd: p.amount_usd, status: p.status, status_label: PAYMENT_STATUS[['under_review', 'verified', 'rejected'].includes(p.status) ? p.status : 'pending'] })),
+    payments: f.payments.map(p => ({ reference: p.reference || null, method: p.method, method_label: METHOD_LABEL[p.method] || p.method, amount_usd: p.amount_usd, status: p.status, status_label: PAYMENT_STATUS[['under_review', 'verified', 'rejected'].includes(p.status) ? p.status : 'pending'] })),
     history: f.history.map(h => ({ status: h.status, status_label: ORDER_STATUS[h.status] || h.status, note: h.note, created_at: h.created_at })) };
 }
 const PAYABLE = ['confirmed', 'preparing', 'ready', 'on_the_way', 'delivered'];
