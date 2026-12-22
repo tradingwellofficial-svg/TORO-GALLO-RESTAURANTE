@@ -45,7 +45,7 @@ r = await call('admin/user/save', { method:'POST', body:{ name:'Dup', email:'nue
 r = await call('admin/user/delete', { method:'POST', body:{ id: newId } }); check('eliminar usuario', r.j.ok);
 r = await call('admin/user/delete', { method:'POST', body:{ id: 1 } }); check('no puede eliminarse a sí mismo', !r.j.ok && /propia cuenta/.test(r.j.error));
 r = await call('admin/settings'); check('ajustes: zonas y horario', r.j.ok && r.j.data.zones.length === 8 && typeof r.j.data.settings.business_hours === 'object' && r.j.data.exchange_rate > 0, JSON.stringify(r.j).slice(0,150));
-r = await call('admin/settings/save', { method:'POST', body:{ settings:{ exchange_rate: 55.5, announcement:'Hola', instagram_url:'instagram.com/toro', map_lat:'10.0863569', business_hours:{ mon:{open:'08:00',close:'22:00',closed:false} } }, zones:[{name:'Centro',fee:1.5,eta_min:20,eta_max:35,center_lat:10.08,center_lng:-69.12,radius_km:3}], payment_accounts:[{label:'Principal',bank:'Banesco',phone:'0412-0000000',cedula:'V-1',holder:'Toro'}] } });
+r = await call('admin/settings/save', { method:'POST', body:{ settings:{ exchange_rate: 55.5, exchange_rate_auto: false, announcement:'Hola', instagram_url:'instagram.com/toro', map_lat:'10.0863569', business_hours:{ mon:{open:'08:00',close:'22:00',closed:false} } }, zones:[{name:'Centro',fee:1.5,eta_min:20,eta_max:35,center_lat:10.08,center_lng:-69.12,radius_km:3}], payment_accounts:[{label:'Principal',bank:'Banesco',phone:'0412-0000000',cedula:'V-1',holder:'Toro'}] } });
 check('guardar ajustes', r.j.ok, JSON.stringify(r.j));
 r = await call('admin/settings'); const s = r.j.data;
 check('tasa 55.5000', s.exchange_rate === 55.5 && s.settings.exchange_rate === '55.5000');

@@ -2477,6 +2477,7 @@
         const mapPreview = mapEmbedUrl(s.map_lat, s.map_lng, s.map_zoom);
         const mapsLink = mapDirectionsUrl(s.map_lat, s.map_lng);
 
+        const rateAuto = String(s.exchange_rate_auto ?? '1') !== '0';
         const toggle = (key, title, helper, value) => `
             <label class="switch-line">
                 <div><strong>${esc(title)}</strong><span>${esc(helper)}</span></div>
@@ -2648,12 +2649,18 @@
                             <div class="admin-field-row">
                                 <div class="admin-field">
                                     <label>Tasa Bs por USD</label>
-                                    <input class="admin-input" type="number" min="0.01" step="0.01" data-setting="exchange_rate" value="${num(s.exchange_rate).toFixed(2)}">
+                                    <input class="admin-input" type="number" min="0.01" step="0.0001" data-setting="exchange_rate" value="${num(s.exchange_rate).toFixed(4)}" ${rateAuto ? 'readonly' : ''}>
                                 </div>
                                 <div class="admin-field">
                                     <label>Nota de tasa</label>
                                     <input class="admin-input" data-setting="exchange_rate_note" value="${esc(s.exchange_rate_note)}">
                                 </div>
+                            </div>
+                            ${toggle('exchange_rate_auto', 'Tasa automática (BCV)', 'Se actualiza sola con la tasa oficial del BCV. Apágala para escribir una tasa manual.', rateAuto)}
+                            <div class="admin-field" id="rateStatusBox">
+                                <p class="form-note" id="rateStatus">${rateAuto ? 'Fuente: ' + esc(s.exchange_rate_source || 'pendiente de la primera consulta') : 'Modo manual activo.'}${s.exchange_rate_date ? ' · Fecha valor: ' + esc(s.exchange_rate_date) : ''}${s.exchange_rate_checked_at ? ' · Última consulta: ' + esc(s.exchange_rate_checked_at) : ''}</p>
+                                ${s.exchange_rate_error ? '<p class="form-note" style="color:var(--danger)">Última consulta con error: ' + esc(s.exchange_rate_error) + '. Se mantiene la tasa anterior.</p>' : ''}
+                                ${manageSettings ? '<button class="admin-btn" type="button" data-refresh-rate>Actualizar ahora</button>' : ''}
                             </div>
                             <div class="admin-field-row">
                                 <div class="admin-field">
@@ -3288,6 +3295,17 @@
             return;
         }
 
+        if (target.closest('[data-refresh-rate]')) {
+            event.preventDefault();
+            const btn = target.closest('[data-refresh-rate]');
+            btn.disabled = true;
+            api('admin/rate/refresh', { method: 'POST', body: {} })
+                .then(result => { toast(`Tasa BCV actualizada: ${Number(result.rate).toFixed(4)} Bs/USD.`, 'success'); return loadSettings(); })
+                .catch(error => toast(error.message, 'error'))
+                .finally(() => { btn.disabled = false; });
+            return;
+        }
+
         if (target.closest('[data-save-settings]')) {
             event.preventDefault();
             saveSettings();
@@ -3358,6 +3376,11 @@
             searchCustomers();
             return;
         }
+        if (target.matches('[data-setting="exchange_rate_auto"]') && target instanceof HTMLInputElement) {
+            const rateInput = document.querySelector('[data-setting="exchange_rate"]');
+            if (rateInput) rateInput.readOnly = target.checked;
+        }
+
         if (target.matches('[data-setting="map_lat"], [data-setting="map_lng"], [data-setting="map_zoom"]')) {
             updateSettingsMapPreview();
         }

@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.1.3-cf5';
+const VERSION = '1.1.3-cf6';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -255,7 +255,7 @@ const PERMISSION_FOR_ACTION = {
   'admin/order/payment': 'orders.payments', 'admin/order/whatsapp': 'orders.view', 'admin/menu': 'menu.view', 'admin/product/save': 'menu.manage',
   'admin/product/delete': 'menu.manage', 'admin/category/save': 'menu.manage', 'admin/category/delete': 'menu.manage', 'admin/inventory': 'inventory.view',
   'admin/inventory/save': 'inventory.manage', 'admin/inventory/movement': 'inventory.manage', 'admin/customers': 'customers.view',
-  'admin/settings': 'settings.view', 'admin/settings/save': 'settings.manage', 'admin/drivers': 'drivers.view', 'admin/driver': 'drivers.view',
+  'admin/settings': 'settings.view', 'admin/settings/save': 'settings.manage', 'admin/rate/refresh': 'settings.manage', 'admin/drivers': 'drivers.view', 'admin/driver': 'drivers.view',
   'admin/driver/save': 'drivers.manage', 'admin/driver/delete': 'drivers.manage', 'admin/order/assign': 'orders.manage',
   'admin/users': 'users.view', 'admin/user/save': 'users.manage', 'admin/user/delete': 'users.manage',
 };
@@ -356,7 +356,7 @@ const SETTINGS_ALLOWED = [
   'business_name', 'tagline', 'whatsapp_number', 'whatsapp_display', 'address', 'landmark',
   'instagram_url', 'facebook_url', 'threads_url', 'telegram_url', 'x_url', 'youtube_url',
   'twitch_url', 'discord_url', 'linkedin_url', 'tiktok_url', 'map_lat', 'map_lng', 'map_zoom',
-  'exchange_rate', 'exchange_rate_note', 'business_hours',
+  'exchange_rate', 'exchange_rate_auto', 'exchange_rate_note', 'business_hours',
   'delivery_enabled', 'pickup_enabled', 'dinein_enabled', 'delivery_note', 'pickup_note',
   'dinein_note', 'delivery_min_order', 'pickup_eta_min', 'pickup_eta_max', 'loyalty_enabled',
   'loyalty_rate', 'payment_pago_movil_enabled', 'payment_pago_movil_bank',
@@ -367,7 +367,7 @@ const SETTINGS_ALLOWED = [
   'meta_description', 'public_email',
 ];
 const SOCIAL_KEYS = ['instagram_url', 'facebook_url', 'threads_url', 'telegram_url', 'x_url', 'youtube_url', 'twitch_url', 'discord_url', 'linkedin_url', 'tiktok_url'];
-function settingsStatements(DB, values) {
+function settingsStatements(DB, values, autoRate = false) {
   const stmts = [];
   const up = (k, v) => stmts.push(DB.prepare('INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value').bind(k, String(v)));
   for (const [key, raw] of Object.entries(values)) {
@@ -382,10 +382,10 @@ function settingsStatements(DB, values) {
       if (value !== '') { const n = Number(value); const limit = key === 'map_lat' ? 90 : 180; if (Number.isNaN(n) || n < -limit || n > limit) continue; value = n.toFixed(6); }
     }
     if (key === 'map_zoom') value = String(safeInt(value, 3, 21) || 16);
-    if (key === 'exchange_rate') { const n = Number(value); if (!(n > 0)) continue; value = n.toFixed(4); }
+    if (key === 'exchange_rate') { if (autoRate) continue; const n = Number(value); if (!(n > 0)) continue; value = n.toFixed(4); }
     up(key, value);
   }
-  if ('exchange_rate' in values) up('exchange_rate_updated_at', nowSql());
+  if ('exchange_rate' in values && !autoRate) { up('exchange_rate_updated_at', nowSql()); up('exchange_rate_source', ''); }
   return stmts;
 }
 const validCoords = (lat, lng) => lat !== null && lng !== null && lat !== '' && lng !== '' && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)) && Math.abs(Number(lat)) <= 90 && Math.abs(Number(lng)) <= 180 && !(Number(lat) === 0 && Number(lng) === 0);
@@ -401,6 +401,7 @@ async function adminSettings(DB) {
   const zones = zR.results.map(z => ({ ...z, fee: Number(z.fee), eta_min: +z.eta_min, eta_max: +z.eta_max }));
   const accounts = aR.results.map(a => ({ ...a, id: +a.id, active: +a.active, sort_order: +a.sort_order }));
   const rate = Number(settings.exchange_rate) > 0 ? Number(settings.exchange_rate) : 40;
+  settings.exchange_rate_auto = settings.exchange_rate_auto === '0' ? '0' : '1';
   return { settings, zones, payment_accounts: accounts, open_status: openStatus(Array.isArray(hours) ? {} : hours), exchange_rate: rate };
 }
 async function saveSettings(DB, body) {
@@ -414,7 +415,10 @@ async function saveSettings(DB, body) {
     }
     settings.business_hours = clean;
   }
-  const stmts = settingsStatements(DB, settings);
+  const curSettings = await settingsMap(DB);
+  const autoRate = 'exchange_rate_auto' in settings ? truthy(settings.exchange_rate_auto) : curSettings.exchange_rate_auto !== '0';
+  const stmts = settingsStatements(DB, settings, autoRate);
+  const turnedOnAuto = autoRate && curSettings.exchange_rate_auto === '0';
   if (Array.isArray(body.zones)) {
     stmts.push(DB.prepare('DELETE FROM delivery_zones'));
     let i = 0;
@@ -445,6 +449,7 @@ async function saveSettings(DB, body) {
       : { payment_pago_movil_bank: '', payment_pago_movil_phone: '', payment_pago_movil_cedula: '', payment_pago_movil_holder: '' }));
   }
   if (stmts.length) await DB.batch(stmts);
+  if (turnedOnAuto) await refreshExchangeRate(DB, true);
   return ok({ saved: true });
 }
 
@@ -1505,6 +1510,7 @@ async function handleAdmin(action, request, env) {
   if (action === 'admin/users') return ok(await listUsers(DB));
   if (action === 'admin/user/save' && method === 'POST') return saveUser(DB, await jsonBody(request), user);
   if (action === 'admin/user/delete' && method === 'POST') return deleteUser(DB, safeInt((await jsonBody(request)).id ?? 0), user);
+  if (action === 'admin/rate/refresh' && method === 'POST') { const r = await refreshExchangeRate(DB, true); if (!r.ok) return fail(`No se pudo consultar la tasa del BCV: ${r.error}`, 502); return ok(r); }
   if (action === 'admin/settings') return ok(await adminSettings(DB));
   if (action === 'admin/settings/save' && method === 'POST') return saveSettings(DB, await jsonBody(request));
   if (action === 'admin/password' && method === 'POST') {
@@ -1581,13 +1587,78 @@ async function serveStatic(request, url) {
   return new Response(request.method === 'HEAD' ? null : upstream.body, { status: 200, headers });
 }
 
+// =====================================================================
+// Tasa BCV automática (Bs por USD)
+// =====================================================================
+const RATE_TTL_MS = 3 * 3600 * 1000;
+const RATE_MAX_JUMP = 0.4;
+async function fetchBcvRate() {
+  const errors = [];
+  try {
+    const r = await fetch('https://ve.dolarapi.com/v1/dolares/oficial', { headers: { Accept: 'application/json', 'User-Agent': 'torogallo-worker' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json(); const rate = Number(j.promedio ?? j.venta);
+    if (!(rate > 0)) throw new Error('respuesta sin valor');
+    return { rate, date: String(j.fechaActualizacion || '').slice(0, 10), source: 'BCV oficial (dolarapi.com)' };
+  } catch (e) { errors.push(`dolarapi: ${e.message}`); }
+  try {
+    const r = await fetch('https://www.bcv.org.ve/', { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const t = await r.text(); const i = t.indexOf('id="dolar"');
+    const m = i >= 0 ? /<strong[^>]*>\s*([\d.,]+)\s*<\/strong>/.exec(t.slice(i, i + 1500)) : null;
+    const rate = m ? Number(m[1].replace(/\./g, '').replace(',', '.')) : 0;
+    if (!(rate > 0)) throw new Error('no se encontró el valor');
+    const d = /Fecha Valor[\s\S]{0,300}?content="(\d{4}-\d{2}-\d{2})/.exec(t);
+    return { rate, date: d ? d[1] : '', source: 'BCV oficial (bcv.org.ve)' };
+  } catch (e) { errors.push(`bcv.org.ve: ${e.message}`); }
+  throw new Error(errors.join(' | '));
+}
+const upsertSetting = (DB, k, v) => DB.prepare('INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value').bind(k, String(v));
+async function refreshExchangeRate(DB, force = false) {
+  const s = await settingsMap(DB);
+  if (!force && s.exchange_rate_auto === '0') return { ok: true, skipped: 'manual' };
+  const ts = nowSql();
+  let got;
+  try { got = await fetchBcvRate(); } catch (e) {
+    await DB.batch([upsertSetting(DB, 'exchange_rate_checked_at', ts), upsertSetting(DB, 'exchange_rate_error', mbSub(e.message, 300))]);
+    return { ok: false, error: e.message };
+  }
+  const prev = Number(s.exchange_rate) > 0 ? Number(s.exchange_rate) : 0;
+  if (s.exchange_rate_source && prev > 0 && Math.abs(got.rate - prev) / prev > RATE_MAX_JUMP) {
+    const msg = `Variación sospechosa (${prev.toFixed(2)} → ${got.rate.toFixed(2)}). Se conserva la tasa anterior.`;
+    await DB.batch([upsertSetting(DB, 'exchange_rate_checked_at', ts), upsertSetting(DB, 'exchange_rate_error', msg)]);
+    return { ok: false, error: msg };
+  }
+  const value = got.rate.toFixed(4);
+  const changed = value !== (prev > 0 ? prev.toFixed(4) : '') || got.date !== (s.exchange_rate_date || '') || !s.exchange_rate_source;
+  const stmts = [upsertSetting(DB, 'exchange_rate_checked_at', ts), upsertSetting(DB, 'exchange_rate_error', '')];
+  if (!('exchange_rate_auto' in s)) stmts.push(upsertSetting(DB, 'exchange_rate_auto', '1'));
+  if (changed) stmts.push(upsertSetting(DB, 'exchange_rate', value), upsertSetting(DB, 'exchange_rate_updated_at', ts), upsertSetting(DB, 'exchange_rate_source', got.source), upsertSetting(DB, 'exchange_rate_date', got.date));
+  await DB.batch(stmts);
+  return { ok: true, rate: Number(value), previous: prev, changed, date: got.date, source: got.source, checked_at: ts };
+}
+async function lazyRefreshRate(DB) {
+  try {
+    const row = await DB.prepare("SELECT (SELECT setting_value FROM settings WHERE setting_key = 'exchange_rate_auto') AS auto, (SELECT setting_value FROM settings WHERE setting_key = 'exchange_rate_checked_at') AS checked").first();
+    if (row && row.auto === '0') return;
+    const last = row && row.checked ? Date.parse(String(row.checked).replace(' ', 'T') + '-04:00') : 0;
+    if (!last || Date.now() - last > RATE_TTL_MS) await refreshExchangeRate(DB);
+  } catch (e) { console.error('lazy rate', e && e.message); }
+}
+
 export default {
-  async fetch(request, env) {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(refreshExchangeRate(env.DB));
+  },
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/admin' || url.pathname === '/transporte') return Response.redirect(`${url.origin}${url.pathname}/`, 301);
     if (url.pathname === '/index.php' || url.pathname === '/admin/index.php' || url.pathname === '/transporte/index.php') return Response.redirect(`${url.origin}${url.pathname.replace(/index\.php$/, '')}`, 301);
     if (url.pathname.startsWith('/uploads/')) return serveUpload(request, env, url);
-    if (url.pathname === '/api/index.php' || url.pathname === '/api' || url.pathname === '/api/') return handleApi(request, env);
+    if (url.pathname === '/api/index.php' || url.pathname === '/api' || url.pathname === '/api/') {
+      if (request.method === 'GET' && url.searchParams.get('action') === 'bootstrap' && ctx && ctx.waitUntil) ctx.waitUntil(lazyRefreshRate(env.DB));
+      return handleApi(request, env);
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') return fail('Método no permitido.', 405);
     return serveStatic(request, url);
   },
