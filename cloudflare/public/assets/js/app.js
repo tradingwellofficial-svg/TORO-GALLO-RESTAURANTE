@@ -2776,17 +2776,53 @@
 
     /* ================= Payment input helpers ================= */
 
-    function readFileAsDataUrl(file) {
+    function readRawDataUrl(file) {
         return new Promise((resolve, reject) => {
-            if (file.size > 5 * 1024 * 1024) {
-                reject(new Error('El comprobante supera el máximo de 5 MB.'));
-                return;
-            }
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result || ''));
             reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
             reader.readAsDataURL(file);
         });
+    }
+
+    /* Los comprobantes de imagen se reducen a JPEG (máx. 1280 px) para que
+       pesen poco y entren en el límite del servidor (~1,4 MB). */
+    async function readFileAsDataUrl(file) {
+        const isImage = /^image\/(jpeg|png|webp)$/i.test(file.type || '');
+        if (!isImage) {
+            if (file.size > 1000 * 1024) {
+                throw new Error('El PDF supera 1 MB. Envía una captura/foto del comprobante en su lugar.');
+            }
+            return readRawDataUrl(file);
+        }
+        if (file.size > 12 * 1024 * 1024) {
+            throw new Error('La imagen es demasiado grande (máx. 12 MB).');
+        }
+        const raw = await readRawDataUrl(file);
+        try {
+            const img = await new Promise((resolve, reject) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = () => reject(new Error('imagen inválida'));
+                el.src = raw;
+            });
+            const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            for (const q of [0.82, 0.65, 0.5]) {
+                const out = canvas.toDataURL('image/jpeg', q);
+                if (out.length * 0.75 < 1300 * 1024) return out;
+            }
+            throw new Error('No se pudo reducir el comprobante. Intenta con otra captura.');
+        } catch (error) {
+            if (file.size <= 1000 * 1024) return raw;
+            throw error instanceof Error ? error : new Error('No se pudo procesar la imagen.');
+        }
     }
 
     function syncPaymentAmounts(index) {

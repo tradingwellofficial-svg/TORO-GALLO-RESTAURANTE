@@ -60,7 +60,7 @@ check('bootstrap no expone secretos', !JSON.stringify(pub).includes('session_sec
 r = await call('admin/settings/save', { method:'POST', body:{ settings:{ exchange_rate: 0 } } }); check('tasa 0 rechazada', !r.j.ok);
 r = await call('admin/password', { method:'POST', body:{ current_password:'incorrecta', new_password:'OtraClave123' } }); check('cambio de clave con actual errónea', !r.j.ok);
 r = await call('admin/password', { method:'POST', body:{ current_password:'Test-Pass-123', new_password:'OtraClave123' } }); check('cambio de clave', r.j.ok);
-r = await call('admin/dashboard'); check('sección pendiente → 501', r.status === 501);
+r = await call('admin/dashboard'); check('dashboard ya migrado (200)', r.status === 200);
 r = await call('admin/nada'); check('acción desconocida → 404', r.status === 404);
 // cajero: sin permisos de usuarios/ajustes
 const c = await call('admin/login', { method:'POST', body:{ email:'caja@test.com', password:'Test-Pass-123' }, ck:'' });

@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.1.3-cf3';
+const VERSION = '1.1.3-cf4';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -776,6 +776,718 @@ async function serveUpload(request, env, url) {
 }
 
 // =====================================================================
+// Pedidos de clientes (equivale a OrderService::create, public.php, WhatsApp.php y Geo.php)
+// =====================================================================
+const money = v => Math.round((Number(v) + 1e-7) * 100) / 100;
+const nf = (n, dec = 2, dp = '.', ts = ',') => { const [i, d] = Math.abs(Number(n) || 0).toFixed(dec).split('.'); return (Number(n) < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, ts) + (dec ? dp + d : ''); };
+const daysAgoSql = n => new Date(Date.now() - 4 * 3600 * 1000 - n * 86400 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+const METHOD_LABEL = { pago_movil: 'Pago Móvil', zelle: 'Zelle', efectivo_usd: 'Efectivo USD', punto_venta: 'Punto de venta', c2p: 'C2P' };
+const METHOD_SETTING = { pago_movil: 'payment_pago_movil_enabled', zelle: 'payment_zelle_enabled', efectivo_usd: 'payment_cash_enabled', punto_venta: 'payment_pos_enabled', c2p: 'payment_c2p_enabled' };
+const DIGITAL = ['pago_movil', 'zelle', 'c2p'];
+const TRANSITIONS = { pending_confirmation: ['confirmed', 'cancelled'], confirmed: ['preparing', 'cancelled'], preparing: ['ready', 'cancelled'], ready: ['on_the_way', 'delivered', 'cancelled'], on_the_way: ['delivered'], delivered: [], cancelled: [] };
+async function settingsMap(DB) { const { results } = await DB.prepare('SELECT setting_key, setting_value FROM settings').all(); return Object.fromEntries(results.map(r => [r.setting_key, r.setting_value])); }
+const rateOf = s => (Number(s.exchange_rate) > 0 ? Number(s.exchange_rate) : 40);
+const slugify = text => { let t = String(text).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); t = t.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); return t || 'item'; };
+
+// ---- mensaje de WhatsApp ----
+function whatsappComanda(order, s) {
+  const L = [];
+  L.push('*TORO GALLO · NUEVO PEDIDO*', `Pedido: *${order.code || ''}*`, `Tipo: ${ORDER_TYPES[order.order_type] || order.order_type}`, `Cliente: ${order.customer_name || ''}`, `Teléfono: ${order.customer_phone || ''}`);
+  if (order.customer_cedula) L.push(`Cédula: ${order.customer_cedula}`);
+  L.push('');
+  if (order.order_type === 'delivery') {
+    L.push('*Delivery*', `Zona: ${order.delivery_zone_name || ''}`, `Dirección: ${order.delivery_address || ''}`);
+    if (order.delivery_reference) L.push(`Referencia: ${order.delivery_reference}`);
+  } else if (order.order_type === 'pickup') {
+    L.push(`*Retiro Express* · ${order.requested_time || 'Lo antes posible'}`, 'Vía de servicio, frente al elevado de Yaritagua.');
+  } else {
+    L.push('*En el local*', `Mesa: ${order.dinein_table || ''}`);
+    if (order.dinein_guests) L.push(`Personas: ${order.dinein_guests}`);
+  }
+  L.push('', '*PEDIDO*');
+  for (const item of order.items || []) {
+    let title = `${+item.quantity}x ${item.product_name}`;
+    if (item.variant_name) title += ` (${item.variant_name})`;
+    L.push(`${title} · $${nf(item.line_total)}`);
+    const grouped = {};
+    for (const o of item.options || []) (grouped[o.group_name] ||= []).push(o.option_name);
+    for (const [g, names] of Object.entries(grouped)) L.push(`   · ${g}: ${names.join(', ')}`);
+    if (item.notes) L.push(`   · Nota: ${item.notes}`);
+  }
+  L.push('', `Subtotal: $${nf(order.subtotal)}`);
+  if (Number(order.delivery_fee) > 0) L.push(`Delivery: $${nf(order.delivery_fee)}`);
+  if (Number(order.discount) > 0) L.push(`Descuento: -$${nf(order.discount)}`);
+  L.push(`*TOTAL USD: $${nf(order.total_usd)}*`, `*TOTAL Bs: ${nf(order.total_bs, 2, ',', '.')}*`, `Tasa: ${nf(order.exchange_rate, 2, ',', '.')} Bs/USD`, '', '*PAGO*');
+  for (const p of order.payments || []) {
+    let label = `${METHOD_LABEL[p.method] || p.method} · $${nf(p.amount_usd)}`;
+    if (p.bank) label += ` · ${p.bank}`;
+    if (p.reference) label += ` · Ref. ${p.reference}`;
+    if (p.proof_path) label += ' · Comprobante cargado';
+    L.push(label);
+  }
+  L.push(`Estado del pago: ${PAYMENT_STATUS[order.payment_status || 'pending'] || order.payment_status}`);
+  if (order.notes) L.push('', `Nota del pedido: ${order.notes}`);
+  L.push('', String(s.whatsapp_order_footer || '¡Gracias por elegir TORO GALLO desde 1979!'));
+  return L.join('\n');
+}
+const whatsappUrl = (order, s) => `https://wa.me/${String(s.whatsapp_number || '584125887722').replace(/\D+/g, '')}?text=${encodeURIComponent(whatsappComanda(order, s))}`;
+
+// ---- geolocalización ----
+const haversineKm = (lat1, lng1, lat2, lng2) => {
+  const rad = d => d * Math.PI / 180; const dLat = rad(lat2 - lat1); const dLng = rad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+};
+async function resolveZone(DB, lat, lng) {
+  const { results } = await DB.prepare('SELECT id, name, fee, eta_min, eta_max, center_lat, center_lng, radius_km FROM delivery_zones WHERE active = 1 AND center_lat IS NOT NULL AND center_lng IS NOT NULL AND radius_km > 0').all();
+  let nearest = null; let covered = null;
+  for (const z of results) {
+    const d = haversineKm(lat, lng, Number(z.center_lat), Number(z.center_lng));
+    const zone = { ...z, id: +z.id, fee: Number(z.fee), eta_min: +z.eta_min, eta_max: +z.eta_max, distance_km: Math.round(d * 100) / 100 };
+    if (!nearest || d < nearest._d) nearest = { ...zone, _d: d };
+    if (d <= Number(z.radius_km) && (!covered || d < covered._d)) covered = { ...zone, _d: d };
+  }
+  const strip = z => { if (!z) return null; const { _d, ...rest } = z; return rest; };
+  if (covered) return { zone: strip(covered), in_coverage: true, distance_km: covered.distance_km };
+  return { zone: strip(nearest), in_coverage: false, distance_km: nearest ? nearest.distance_km : null };
+}
+async function geoCacheGet(DB, key) {
+  const r = await DB.prepare('SELECT value, expires FROM geo_cache WHERE key = ?').bind(key).first();
+  if (!r || +r.expires < Math.floor(Date.now() / 1000)) return null;
+  try { return JSON.parse(r.value); } catch (_) { return null; }
+}
+const geoCacheSet = (DB, key, value) => DB.prepare('INSERT INTO geo_cache (key, value, expires) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires = excluded.expires')
+  .bind(key, JSON.stringify(value), Math.floor(Date.now() / 1000) + 2592000).run();
+async function nominatim(path) {
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org${path}`, { headers: { 'User-Agent': 'TORO-GALLO-Delivery/1.1 (admin@torogallo.com)', Accept: 'application/json', 'Accept-Language': 'es' } });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (_) { return null; }
+}
+function formatAddress(data) {
+  const a = data.address && typeof data.address === 'object' ? data.address : {};
+  const t = v => String(v ?? '').trim();
+  const road = t(a.road || a.pedestrian || a.footway || a.path); const house = t(a.house_number);
+  const neighbourhood = t(a.neighbourhood || a.quarter); const suburb = t(a.suburb);
+  const city = t(a.city || a.town || a.village || a.municipality); const county = t(a.county); const state = t(a.state);
+  const line = road !== '' ? road + (house !== '' ? ` #${house}` : '') : '';
+  const parts = [];
+  for (const p of [line, neighbourhood, suburb, city, county, state]) if (p !== '' && !parts.includes(p)) parts.push(p);
+  const address = parts.length ? parts.join(', ') : t(data.display_name);
+  const shortParts = [...new Set([line || road, neighbourhood || suburb, city].filter(v => v !== ''))];
+  return { address: mbSub(address, 480), label: mbSub(shortParts.length ? shortParts.join(', ') : address, 160), road: mbSub(line || road, 160) };
+}
+async function geoReverse(DB, lat, lng) {
+  lat = Math.round(lat * 1e6) / 1e6; lng = Math.round(lng * 1e6) / 1e6;
+  const key = `reverse-${lat}-${lng}`;
+  const cached = await geoCacheGet(DB, key); if (cached) return { ...cached, cached: true };
+  const data = await nominatim(`/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1&accept-language=es&zoom=18`);
+  let result = { address: '', label: '', road: '', cached: false };
+  if (data && data.address && typeof data.address === 'object') result = { ...result, ...formatAddress(data) };
+  else if (data && data.display_name) { result.address = mbSub(String(data.display_name), 480); result.label = result.address; }
+  if (result.address !== '') await geoCacheSet(DB, key, result);
+  return result;
+}
+async function geoSearch(DB, query) {
+  query = mbSub(String(query || '').trim(), 180);
+  if (Array.from(query).length < 4) return [];
+  const key = `search-${query.toLowerCase()}`;
+  const cached = await geoCacheGet(DB, key); if (cached && cached.results) return cached.results;
+  const data = await nominatim(`/search?format=jsonv2&q=${encodeURIComponent(query)}&addressdetails=1&limit=6&countrycodes=ve&accept-language=es&viewbox=-69.45,10.35,-68.75,9.85&bounded=0`);
+  const results = [];
+  if (Array.isArray(data)) for (const item of data) {
+    if (!item || item.lat === undefined || item.lon === undefined) continue;
+    const f = item.address && typeof item.address === 'object' ? formatAddress(item) : null;
+    const label = String((f && f.address) || item.display_name || '').trim(); if (label === '') continue;
+    results.push({ label: mbSub(label, 240), short: mbSub((f && f.label) || label, 120), lat: Number(item.lat), lng: Number(item.lon), type: String(item.type || '') });
+  }
+  await geoCacheSet(DB, key, { results });
+  return results;
+}
+
+// ---- validación de productos / pagos / comprobantes ----
+async function prepareItems(DB, input) {
+  if (input.length > 40) throw new ApiError('El pedido supera el máximo de 40 líneas. Divide el pedido o contáctanos.');
+  const ids = [...new Set(input.map(r => safeInt(r && r.product_id, 0)))].filter(n => n > 0);
+  if (!ids.length) throw new ApiError('No pudimos validar los productos del pedido.');
+  const ph = ids.map(() => '?').join(',');
+  const [pR, vR, gR, oR] = await DB.batch([
+    DB.prepare(`SELECT p.*, c.active AS category_active FROM products p INNER JOIN categories c ON c.id = p.category_id WHERE p.id IN (${ph})`).bind(...ids),
+    DB.prepare(`SELECT * FROM product_variants WHERE product_id IN (${ph}) ORDER BY sort_order, id`).bind(...ids),
+    DB.prepare(`SELECT * FROM option_groups WHERE product_id IN (${ph}) ORDER BY sort_order, id`).bind(...ids),
+    DB.prepare(`SELECT * FROM options WHERE active = 1 AND group_id IN (SELECT id FROM option_groups WHERE product_id IN (${ph})) ORDER BY sort_order, id`).bind(...ids),
+  ]);
+  const prepared = [];
+  for (const raw of input) {
+    const productId = safeInt(raw && raw.product_id, 0);
+    const quantity = safeInt(raw.qty ?? raw.quantity ?? 1, 1, 30);
+    const product = pR.results.find(p => +p.id === productId);
+    if (!product || !+product.available || !+product.category_active) throw new ApiError('Uno de los productos ya no está disponible. Actualiza tu carrito.');
+    const variantId = safeInt(raw.variant_id ?? 0, 0);
+    let variantName = null; let basePrice = Number(product.base_price);
+    const variants = vR.results.filter(v => +v.product_id === productId);
+    if (variants.length) {
+      if (!variantId) throw new ApiError(`Selecciona una presentación para ${product.name}.`);
+      const sel = variants.find(v => +v.id === variantId);
+      if (!sel) throw new ApiError(`La presentación de ${product.name} no es válida.`);
+      variantName = sel.name; basePrice = Number(sel.price);
+    } else if (variantId) throw new ApiError(`Presentación inválida para ${product.name}.`);
+
+    const groups = gR.results.filter(g => +g.product_id === productId);
+    const optionIds = [...new Set((Array.isArray(raw.option_ids) ? raw.option_ids : []).map(n => parseInt(n, 10)).filter(n => Number.isFinite(n)))];
+    const snapshots = []; const breakdownGroups = []; let optionsTotal = 0;
+    for (const group of groups) {
+      const valid = new Map(oR.results.filter(o => +o.group_id === +group.id).map(o => [+o.id, o]));
+      const selected = optionIds.filter(id => valid.has(id)).map(id => valid.get(id));
+      const count = selected.length; const min = +group.min_select; let max = +group.max_select;
+      if (group.group_type === 'single') max = 1;
+      if (+group.is_required && count < Math.max(1, min)) throw new ApiError(`Completa la opción "${group.name}" de ${product.name}.`);
+      if (count < min) throw new ApiError(`Selecciona al menos ${min} en "${group.name}".`);
+      if (count > max) throw new ApiError(`Selecciona máximo ${max} en "${group.name}".`);
+      if (count === 0) continue;
+      let groupTotal = 0;
+      if ((group.pricing_rule || 'standard') === 'three_for_2_50' && count === 3) {
+        groupTotal = 2.5;
+        snapshots.push({ group_name: group.name, option_name: '3 sabores adicionales (promo)', price_delta: 2.5 });
+        breakdownGroups.push({ name: group.name, total: 2.5, selections: selected.map(o => o.name) });
+      } else {
+        for (const o of selected) { const delta = Number(o.price_delta); groupTotal += delta; snapshots.push({ group_name: group.name, option_name: o.name, price_delta: money(delta) }); }
+        breakdownGroups.push({ name: group.name, total: money(groupTotal), selections: selected.map(o => o.name) });
+      }
+      optionsTotal += groupTotal;
+    }
+    const unitPrice = money(basePrice + optionsTotal);
+    prepared.push({ product_id: productId, variant_id: variantId || null, product_name: product.name, variant_name: variantName, quantity, unit_price: unitPrice, line_total: money(unitPrice * quantity),
+      notes: mbSub(String(raw.notes ?? '').trim(), 400), options: snapshots, breakdown: { base: money(basePrice), variant: variantName, options_total: money(optionsTotal), groups: breakdownGroups } });
+  }
+  return prepared;
+}
+async function assertStock(DB, items) {
+  const need = new Map();
+  for (const item of items) {
+    const { results } = await DB.prepare('SELECT inventory_item_id, quantity, variant_id FROM product_ingredients WHERE product_id = ? AND (variant_id = ? OR variant_id IS NULL)').bind(item.product_id, item.variant_id).all();
+    const vr = results.filter(r => r.variant_id !== null); const sel = vr.length ? vr : results.filter(r => r.variant_id === null);
+    for (const r of sel) { const n = Number(r.quantity) * item.quantity; if (n > 0) need.set(+r.inventory_item_id, (need.get(+r.inventory_item_id) || 0) + n); }
+  }
+  for (const [id, n] of need) {
+    const row = await DB.prepare('SELECT name, stock FROM inventory_items WHERE id = ?').bind(id).first();
+    if (row && Number(row.stock) + 0.000001 < n) throw new ApiError(`No hay stock suficiente de “${row.name}” para completar el pedido. Ajusta las cantidades o contáctanos.`);
+  }
+}
+async function preparePayments(DB, raw, total, rate, s) {
+  if (!Array.isArray(raw) || !raw.length) throw new ApiError('Selecciona un método de pago.');
+  if (raw.length > 3) throw new ApiError('Máximo 3 métodos de pago por pedido.');
+  const accounts = (await DB.prepare("SELECT id, label, bank FROM payment_accounts WHERE method = 'pago_movil' AND active = 1 ORDER BY sort_order, id").all()).results;
+  const out = []; let sum = 0;
+  for (const p of raw) {
+    if (!p || typeof p !== 'object') continue;
+    const method = String(p.method ?? '');
+    if (!METHOD_SETTING[method]) throw new ApiError('Método de pago no válido.');
+    if (!truthy(s[METHOD_SETTING[method]])) throw new ApiError(`El método ${METHOD_LABEL[method]} no está disponible.`);
+    let amount = safeFloat(p.amount_usd); if (raw.length === 1) amount = total;
+    if (amount <= 0) throw new ApiError('Indica el monto de cada método de pago.');
+    const reference = String(p.reference ?? '').trim();
+    if (DIGITAL.includes(method) && reference === '') throw new ApiError(`Indica la referencia de ${METHOD_LABEL[method]}.`);
+    let accountId = 0; let accountLabel = null;
+    if (method === 'pago_movil') {
+      const want = safeInt(p.account_id ?? 0, 0);
+      const acc = accounts.find(a => +a.id === want) || accounts[0];
+      if (acc) { accountId = +acc.id; accountLabel = String(acc.label || '').trim() || String(acc.bank || '').trim(); }
+    }
+    out.push({ method, account_id: accountId > 0 ? accountId : null, account_label: accountLabel, amount_usd: money(amount), reference: mbSub(reference, 120), bank: mbSub(String(p.bank ?? '').trim(), 120),
+      phone: mbSub(String(p.phone ?? '').trim(), 40), cedula: mbSub(String(p.cedula ?? '').trim(), 30), proof_data: p.proof_data || null, status: DIGITAL.includes(method) ? 'under_review' : 'pending' });
+    sum += amount;
+  }
+  if (!out.length) throw new ApiError('Selecciona un método de pago válido.');
+  if (out.length > 1 && Math.abs(sum - total) > 0.02) throw new ApiError('La suma de los pagos no coincide con el total. Ajusta los montos.');
+  if (out.length === 1) out[0].amount_usd = money(total);
+  return { items: out, order_payment_status: out.some(p => DIGITAL.includes(p.method)) ? 'under_review' : 'pending' };
+}
+function decodeProof(data) {
+  if (typeof data !== 'string' || data === '') throw new ApiError('El comprobante no pudo leerse.');
+  const m = /^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,/.exec(data.slice(0, 40));
+  if (!m) throw new ApiError('El comprobante debe ser JPG, PNG, WEBP o PDF.');
+  const b64 = data.slice(m[0].length).replace(/[\r\n]/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64.slice(0, 64))) throw new ApiError('El comprobante está dañado.');
+  if (Math.floor(b64.length * 3 / 4) > MAX_PHOTO_BYTES) throw new ApiError('El comprobante es demasiado pesado (máximo 1.4 MB). Toma una captura de pantalla o reduce la imagen.');
+  let head; try { head = atob(b64.slice(0, 16)); } catch (_) { throw new ApiError('El comprobante está dañado.'); }
+  const isJpg = head.startsWith('\xff\xd8\xff'); const isPng = head.startsWith('\x89PNG'); const isWebp = head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP'; const isPdf = head.startsWith('%PDF');
+  if (!(isJpg || isPng || isWebp || isPdf)) throw new ApiError('El archivo no es una imagen o PDF válido.');
+  return { mime: isJpg ? 'image/jpeg' : isPng ? 'image/png' : isWebp ? 'image/webp' : 'application/pdf', ext: isJpg ? 'jpg' : isPng ? 'png' : isWebp ? 'webp' : 'pdf', b64 };
+}
+async function generateOrderCode(DB) {
+  const ymd = nowSql().slice(2, 10).replace(/-/g, '');
+  for (let i = 0; i < 20; i++) {
+    const code = `TG-${ymd}-${1000 + Math.floor(Math.random() * 9000)}`;
+    if (!(await DB.prepare('SELECT 1 AS x FROM orders WHERE code = ?').bind(code).first())) return code;
+  }
+  return `TG-${ymd}-${b64u(crypto.getRandomValues(new Uint8Array(3))).slice(0, 6).toUpperCase()}`;
+}
+
+// ---- crear pedido ----
+async function createOrder(DB, request, payload) {
+  const ip = request.headers.get('CF-Connecting-IP') || 'local'; const rlKey = `order:${ip}`; const nowS = Math.floor(Date.now() / 1000);
+  const rl = await DB.prepare('SELECT count, until FROM login_attempts WHERE key = ?').bind(rlKey).first();
+  if (rl && rl.until > nowS && rl.count >= 12) throw new ApiError('Hicimos muchos intentos de pedido. Escríbenos por WhatsApp para ayudarte.', 429);
+  const s = await settingsMap(DB); const rate = rateOf(s);
+  const orderType = String(payload.order_type ?? 'delivery');
+  if (!['delivery', 'pickup', 'dinein'].includes(orderType)) throw new ApiError('Selecciona una modalidad de entrega válida.');
+  if (orderType === 'delivery' && !truthy(s.delivery_enabled)) throw new ApiError('Delivery no está disponible en este momento.');
+  if (orderType === 'pickup' && !truthy(s.pickup_enabled)) throw new ApiError('Retiro Express no está disponible en este momento.');
+  if (orderType === 'dinein' && !truthy(s.dinein_enabled)) throw new ApiError('Consumo en local no está disponible en este momento.');
+
+  const c = payload.customer && typeof payload.customer === 'object' ? payload.customer : {};
+  const name = String(c.name ?? '').trim(); const phone = String(c.phone ?? '').trim(); const phoneN = phoneNormalized(phone);
+  if (name === '' || Array.from(name).length < 2) throw new ApiError('Indica tu nombre completo.');
+  if (phoneN.length < 10) throw new ApiError('Indica un teléfono válido (ej. 0412-0000000).');
+  const email = String(c.email ?? '').trim();
+  if (email !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError('El correo no tiene un formato válido.');
+  const cedula = String(c.cedula ?? '').trim();
+
+  const itemsInput = Array.isArray(payload.items) ? payload.items : [];
+  if (!itemsInput.length) throw new ApiError('Tu pedido está vacío.');
+  const items = await prepareItems(DB, itemsInput);
+  await assertStock(DB, items);
+  const subtotal = money(items.reduce((a, i) => a + i.line_total, 0));
+
+  let deliveryFee = 0; let zoneId = null; let zoneName = null; let address = null; let reference = null; let dLat = null; let dLng = null;
+  let table = null; let guests = null; let requestedTime = String(payload.requested_time ?? '').trim();
+  if (orderType === 'delivery') {
+    const zone = await DB.prepare('SELECT * FROM delivery_zones WHERE id = ? AND active = 1').bind(safeInt(payload.delivery_zone_id ?? 0, 0)).first();
+    if (!zone) throw new ApiError('Selecciona una zona de delivery válida.');
+    zoneId = +zone.id; zoneName = zone.name; deliveryFee = money(Number(zone.fee));
+    address = String(payload.delivery_address ?? '').trim(); reference = String(payload.delivery_reference ?? '').trim();
+    if (Array.from(address).length < 8) throw new ApiError('Escribe una dirección de entrega más completa.');
+    const la = payload.delivery_lat ?? null; const lo = payload.delivery_lng ?? null;
+    if (validCoords(la, lo)) {
+      dLat = Math.round(Number(la) * 1e7) / 1e7; dLng = Math.round(Number(lo) * 1e7) / 1e7;
+      const r = await resolveZone(DB, dLat, dLng);
+      if (r.in_coverage && r.zone) { zoneId = +r.zone.id; zoneName = r.zone.name; deliveryFee = money(Number(r.zone.fee)); }
+    }
+    const minOrder = Number(s.delivery_min_order || 0);
+    if (minOrder > 0 && subtotal < minOrder) throw new ApiError(`El mínimo de delivery es $${nf(minOrder)}.`);
+  } else if (orderType === 'pickup') {
+    requestedTime = mbSub(requestedTime || 'Lo antes posible (15-25 min)', 80);
+  } else {
+    table = String(payload.dinein_table ?? '').trim();
+    if (table === '') throw new ApiError('Indica el número o nombre de tu mesa.');
+    guests = safeInt(payload.dinein_guests ?? 0, 0, 80);
+  }
+  const total = money(subtotal + deliveryFee);
+  const pay = await preparePayments(DB, payload.payments, total, rate, s);
+  const code = await generateOrderCode(DB);
+  const proofs = pay.items.map(p => (p.proof_data ? decodeProof(p.proof_data) : null));
+  const notes = mbSub(String(payload.notes ?? '').trim(), 800);
+  const ts = nowSql(); const byCode = '(SELECT id FROM orders WHERE code = ?)';
+
+  const stmts = [
+    DB.prepare(`INSERT INTO customers (name, phone, phone_normalized, email, cedula, orders_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(phone_normalized) DO UPDATE SET name = excluded.name, email = COALESCE(excluded.email, customers.email), cedula = COALESCE(excluded.cedula, customers.cedula), orders_count = customers.orders_count + 1, updated_at = excluded.updated_at`)
+      .bind(name, phone, phoneN, email || null, cedula || null, ts, ts),
+    DB.prepare(`INSERT INTO orders (code, customer_id, customer_name, customer_phone, customer_phone_normalized, customer_email, customer_cedula, order_type, status, payment_status, subtotal,
+      delivery_fee, discount, total_usd, exchange_rate, total_bs, delivery_zone_id, delivery_zone_name, delivery_address, delivery_reference, delivery_lat, delivery_lng,
+      delivery_status, dinein_table, dinein_guests, requested_time, notes, created_at, updated_at)
+      VALUES (?, (SELECT id FROM customers WHERE phone_normalized = ?), ?, ?, ?, ?, ?, ?, 'pending_confirmation', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unassigned', ?, ?, ?, ?, ?, ?)`)
+      .bind(code, phoneN, name, phone, phoneN, email || null, cedula || null, orderType, pay.order_payment_status, subtotal, deliveryFee, total, rate, money(total * rate),
+        zoneId, zoneName, address, reference, dLat, dLng, table, guests, requestedTime || null, notes || null, ts, ts),
+  ];
+  for (const item of items) {
+    stmts.push(DB.prepare(`INSERT INTO order_items (order_id, product_id, variant_id, product_name, variant_name, quantity, unit_price, line_total, notes, price_breakdown) VALUES (${byCode}, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(code, item.product_id, item.variant_id, item.product_name, item.variant_name, item.quantity, item.unit_price, item.line_total, item.notes || null, JSON.stringify(item.breakdown)));
+  }
+  items.forEach((item, idx) => {
+    for (const o of item.options) {
+      stmts.push(DB.prepare(`INSERT INTO order_item_options (order_item_id, group_name, option_name, price_delta) VALUES ((SELECT id FROM order_items WHERE order_id = ${byCode} ORDER BY id LIMIT 1 OFFSET ?), ?, ?, ?)`)
+        .bind(code, idx, o.group_name, o.option_name, o.price_delta));
+    }
+  });
+  pay.items.forEach((p, idx) => {
+    let proofPath = null;
+    if (proofs[idx]) {
+      proofPath = `proofs/${code}-${idx + 1}-${b64u(crypto.getRandomValues(new Uint8Array(4)))}.${proofs[idx].ext}`;
+      stmts.push(DB.prepare('INSERT INTO files (path, mime, data, created_at) VALUES (?, ?, ?, ?)').bind(proofPath, proofs[idx].mime, proofs[idx].b64, ts));
+    }
+    stmts.push(DB.prepare(`INSERT INTO payments (order_id, method, account_id, account_label, amount_usd, amount_bs, reference, bank, phone, cedula, proof_path, status, created_at) VALUES (${byCode}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(code, p.method, p.account_id, p.account_label, p.amount_usd, money(p.amount_usd * rate), p.reference || null, p.bank || null, p.phone || null, p.cedula || null, proofPath, p.status, ts));
+  });
+  stmts.push(DB.prepare(`INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (${byCode}, 'pending_confirmation', 'Pedido recibido desde la web.', 'Cliente', ?)`).bind(code, ts));
+  await DB.batch(stmts);
+
+  const count = rl && rl.until > nowS ? rl.count + 1 : 1; const until = rl && rl.until > nowS ? rl.until : nowS + 600;
+  await DB.prepare('INSERT INTO login_attempts (key, count, until) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count, until = excluded.until').bind(rlKey, count, until).run();
+
+  const row = await DB.prepare('SELECT id FROM orders WHERE code = ?').bind(code).first();
+  const full = await getOrderById(DB, +row.id);
+  return { order_id: +row.id, code, status: 'pending_confirmation', status_label: ORDER_STATUS.pending_confirmation, payment_status: pay.order_payment_status,
+    payment_status_label: PAYMENT_STATUS[pay.order_payment_status], subtotal, delivery_fee: deliveryFee, total_usd: total, exchange_rate: rate, total_bs: money(total * rate),
+    whatsapp_url: whatsappUrl(full, s), whatsapp_message: whatsappComanda(full, s) };
+}
+
+// ---- consultas públicas ----
+async function publicOrder(DB, code, phone) {
+  const n = phoneNormalized(phone);
+  if (!code || n.length < 10) throw new ApiError('Indica el código del pedido y el teléfono con el que lo hiciste.');
+  const order = await DB.prepare('SELECT * FROM orders WHERE code = ? AND customer_phone_normalized = ? LIMIT 1').bind(String(code).trim().toUpperCase(), n).first();
+  if (!order) throw new ApiError('No encontramos un pedido con esos datos.', 404);
+  const f = await hydrateOrder(DB, order);
+  return { code: f.code, status: f.status, status_label: f.status_label, payment_status: f.payment_status, payment_status_label: f.payment_status_label, order_type: f.order_type, type_label: f.type_label,
+    customer_name: f.customer_name, subtotal: f.subtotal, delivery_fee: f.delivery_fee, total_usd: f.total_usd, total_bs: f.total_bs, exchange_rate: f.exchange_rate,
+    delivery_zone_name: f.delivery_zone_name, delivery_address: f.delivery_address, delivery_status: f.delivery_status, delivery_status_label: f.delivery_status_label,
+    driver_name: f.driver ? f.driver.name : null,
+    delivery_events: f.delivery_events.map(e => ({ stage: e.stage, stage_label: e.stage_label, note: e.note, created_at: e.created_at, driver_name: e.driver_name })),
+    requested_time: f.requested_time, dinein_table: f.dinein_table, created_at: f.created_at,
+    items: f.items.map(i => ({ product_name: i.product_name, variant_name: i.variant_name, quantity: i.quantity, line_total: i.line_total, options: i.options, notes: i.notes })),
+    payments: f.payments.map(p => ({ method: p.method, method_label: METHOD_LABEL[p.method] || p.method, amount_usd: p.amount_usd, status: p.status, status_label: PAYMENT_STATUS[['under_review', 'verified', 'rejected'].includes(p.status) ? p.status : 'pending'] })),
+    history: f.history.map(h => ({ status: h.status, status_label: ORDER_STATUS[h.status] || h.status, note: h.note, created_at: h.created_at })) };
+}
+async function loyaltyLookup(DB, phone) {
+  const n = phoneNormalized(phone);
+  if (n.length < 10) throw new ApiError('Indica un teléfono válido.');
+  const c = await DB.prepare('SELECT name, points, orders_count, total_spent FROM customers WHERE phone_normalized = ?').bind(n).first();
+  if (!c) return { found: false, points: 0, orders_count: 0, total_spent: 0 };
+  return { found: true, name: String(c.name).trim().split(' ')[0] || '', points: +c.points, orders_count: +c.orders_count, total_spent: Number(c.total_spent) };
+}
+const customerByPhone = async (DB, phone) => { const n = phoneNormalized(phone); return n.length < 10 ? null : DB.prepare('SELECT id, name, phone, phone_normalized FROM customers WHERE phone_normalized = ?').bind(n).first(); };
+async function handlePublic(action, request, env) {
+  const DB = env.DB; const method = request.method; const q = new URL(request.url).searchParams;
+  if (action === 'order' && method === 'POST') return ok(await createOrder(DB, request, await jsonBody(request)));
+  if (action === 'order-status') return method === 'GET' ? ok(await publicOrder(DB, String(q.get('code') ?? ''), String(q.get('phone') ?? ''))) : fail('Método no permitido.', 405);
+  if (action === 'loyalty') return method === 'GET' ? ok(await loyaltyLookup(DB, String(q.get('phone') ?? ''))) : fail('Método no permitido.', 405);
+  if (action === 'geo/reverse') {
+    if (method !== 'GET') return fail('Método no permitido.', 405);
+    const lat = q.get('lat'); const lng = q.get('lng');
+    if (!validCoords(lat, lng)) return fail('Coordenadas inválidas.');
+    const la = Number(lat); const lo = Number(lng);
+    const address = await geoReverse(DB, la, lo); const r = await resolveZone(DB, la, lo);
+    const zone = r.zone ? { id: +r.zone.id, name: r.zone.name, fee: Number(r.zone.fee), eta_min: +r.zone.eta_min, eta_max: +r.zone.eta_max, distance_km: Number(r.distance_km || 0) } : null;
+    return ok({ lat: Math.round(la * 1e7) / 1e7, lng: Math.round(lo * 1e7) / 1e7, address: address.address || '', label: address.label || '', cached: !!address.cached, zone, in_coverage: !!r.in_coverage, distance_km: r.distance_km ?? null });
+  }
+  if (action === 'geo/search') return method === 'GET' ? ok({ results: await geoSearch(DB, String(q.get('q') ?? '')) }) : fail('Método no permitido.', 405);
+  if (action === 'favorites/list' && method === 'GET') {
+    const phone = String(q.get('phone') ?? '').trim(); if (phone === '') return fail('Indica tu teléfono.');
+    const c = await customerByPhone(DB, phone); if (!c) return ok({ favorites: [] });
+    const { results } = await DB.prepare('SELECT product_id FROM product_favorites WHERE customer_id = ? ORDER BY created_at DESC').bind(c.id).all();
+    return ok({ favorites: results.map(r => +r.product_id) });
+  }
+  if (action === 'favorites/toggle' && method === 'POST') {
+    const b = await jsonBody(request); const phone = String(b.phone ?? '').trim(); const pid = safeInt(b.product_id ?? 0, 0);
+    if (phone === '') return fail('Indica tu teléfono.'); if (pid <= 0) return fail('Producto inválido.');
+    const c = await customerByPhone(DB, phone); if (!c) return fail('Cliente no encontrado.');
+    if (!(await DB.prepare('SELECT 1 AS x FROM products WHERE id = ?').bind(pid).first())) return fail('Producto inválido.');
+    const ex = await DB.prepare('SELECT id FROM product_favorites WHERE customer_id = ? AND product_id = ?').bind(c.id, pid).first();
+    if (ex) { await DB.prepare('DELETE FROM product_favorites WHERE customer_id = ? AND product_id = ?').bind(c.id, pid).run(); return ok({ favorited: false }); }
+    await DB.prepare('INSERT INTO product_favorites (customer_id, product_id, created_at) VALUES (?, ?, ?)').bind(c.id, pid, nowSql()).run();
+    return ok({ favorited: true });
+  }
+  if (action === 'reviews/product' && method === 'GET') {
+    const pid = safeInt(q.get('product_id') ?? 0, 0); if (pid <= 0) return fail('Producto inválido.');
+    const [rR, sR] = await DB.batch([
+      DB.prepare('SELECT r.id, r.rating, r.comment, r.created_at, c.name AS customer_name FROM product_reviews r JOIN customers c ON c.id = r.customer_id WHERE r.product_id = ? ORDER BY r.created_at DESC').bind(pid),
+      DB.prepare('SELECT AVG(rating) AS avg, COUNT(*) AS cnt FROM product_reviews WHERE product_id = ?').bind(pid),
+    ]);
+    const reviews = rR.results.map(r => { const n = String(r.customer_name || ''); return { ...r, rating: +r.rating, customer_name: n ? Array.from(n)[0] + '•'.repeat(Math.max(0, Array.from(n).length - 1)) : 'Cliente' }; });
+    return ok({ reviews, stats: { avg: Math.round(Number(sR.results[0].avg || 0) * 10) / 10, count: +sR.results[0].cnt } });
+  }
+  if (action === 'reviews/product' && method === 'POST') {
+    const b = await jsonBody(request); const phone = String(b.phone ?? '').trim(); const pid = safeInt(b.product_id ?? 0, 0); const rating = safeInt(b.rating ?? 5, 0);
+    if (phone === '') return fail('Indica tu teléfono.'); if (pid <= 0) return fail('Producto inválido.'); if (rating < 1 || rating > 5) return fail('La calificación debe estar entre 1 y 5 estrellas.');
+    const c = await customerByPhone(DB, phone); if (!c) return fail('Cliente no encontrado.');
+    if (!(await DB.prepare('SELECT 1 AS x FROM products WHERE id = ?').bind(pid).first())) return fail('Producto inválido.');
+    await DB.prepare('INSERT INTO product_reviews (product_id, customer_id, order_id, rating, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(pid, c.id, b.order_id ? safeInt(b.order_id, 0) || null : null, rating, mbSub(String(b.comment ?? '').trim(), 1000), nowSql()).run();
+    return ok({ ok: true });
+  }
+  if (action === 'reviews/order' && method === 'GET') {
+    const oid = safeInt(q.get('order_id') ?? 0, 0); if (oid <= 0) return fail('Pedido inválido.');
+    const r = await DB.prepare('SELECT r.*, c.name AS customer_name FROM order_reviews r JOIN customers c ON c.id = r.customer_id WHERE r.order_id = ?').bind(oid).first();
+    return ok({ review: r ? { ...r, rating_food: +r.rating_food, rating_service: +r.rating_service, rating_delivery: +r.rating_delivery } : null });
+  }
+  if (action === 'reviews/order' && method === 'POST') {
+    const b = await jsonBody(request); const phone = String(b.phone ?? '').trim(); const oid = safeInt(b.order_id ?? 0, 0);
+    const f = safeInt(b.rating_food ?? 5, 0); const sv = safeInt(b.rating_service ?? 5, 0); const dl = safeInt(b.rating_delivery ?? 5, 0);
+    if (phone === '') return fail('Indica tu teléfono.'); if (oid <= 0) return fail('Pedido inválido.');
+    if ([f, sv, dl].some(n => n < 1 || n > 5)) return fail('Todas las calificaciones deben estar entre 1 y 5 estrellas.');
+    const c = await customerByPhone(DB, phone); if (!c) return fail('Cliente no encontrado.');
+    if (!(await DB.prepare('SELECT id FROM orders WHERE id = ? AND customer_phone_normalized = ?').bind(oid, c.phone_normalized).first())) return fail('No puedes reseñar este pedido.');
+    await DB.prepare(`INSERT INTO order_reviews (order_id, customer_id, rating_food, rating_service, rating_delivery, comment, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(order_id) DO UPDATE SET rating_food = excluded.rating_food, rating_service = excluded.rating_service, rating_delivery = excluded.rating_delivery, comment = excluded.comment, created_at = excluded.created_at`)
+      .bind(oid, c.id, f, sv, dl, mbSub(String(b.comment ?? '').trim(), 1000), nowSql()).run();
+    return ok({ ok: true });
+  }
+  return null;
+}
+
+// =====================================================================
+// Panel administrador: Resumen, Pedidos, Menú, Inventario y Clientes
+// =====================================================================
+async function dashboard(DB) {
+  const t = today(); const y = daysAgoSql(1).slice(0, 10); const wk = daysAgoSql(7); const mo = daysAgoSql(30);
+  const [todayR, weekR, yR, ppR, poR, cR, lsR, lscR, tpR, scR] = await DB.batch([
+    DB.prepare("SELECT COUNT(*) AS orders_count, COALESCE(SUM(total_usd),0) AS sales_usd, COALESCE(AVG(total_usd),0) AS avg_ticket, COALESCE(SUM(CASE WHEN payment_status = 'verified' THEN total_usd ELSE 0 END),0) AS verified_usd FROM orders WHERE substr(created_at,1,10) = ? AND status <> 'cancelled'").bind(t),
+    DB.prepare("SELECT COUNT(*) AS orders_count, COALESCE(SUM(total_usd),0) AS sales_usd FROM orders WHERE created_at >= ? AND status <> 'cancelled'").bind(wk),
+    DB.prepare("SELECT COALESCE(SUM(total_usd),0) AS sales_usd FROM orders WHERE substr(created_at,1,10) = ? AND status <> 'cancelled'").bind(y),
+    DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE payment_status IN ('pending','under_review','partial') AND status <> 'cancelled'"),
+    DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE status IN ('pending_confirmation','confirmed','preparing','ready','on_the_way')"),
+    DB.prepare('SELECT COUNT(*) AS n FROM customers'),
+    DB.prepare('SELECT id, name, unit, stock, min_stock FROM inventory_items WHERE active = 1 AND stock <= min_stock ORDER BY stock ASC LIMIT 10'),
+    DB.prepare('SELECT COUNT(*) AS n FROM inventory_items WHERE active = 1 AND stock <= min_stock'),
+    DB.prepare("SELECT oi.product_name, SUM(oi.quantity) AS qty, SUM(oi.line_total) AS revenue FROM order_items oi INNER JOIN orders o ON o.id = oi.order_id WHERE o.created_at >= ? AND o.status <> 'cancelled' GROUP BY oi.product_name ORDER BY qty DESC LIMIT 6").bind(mo),
+    DB.prepare('SELECT status, COUNT(*) AS total FROM orders GROUP BY status'),
+  ]);
+  const rate = rateOf(await settingsMap(DB));
+  const td = todayR.results[0]; const wkR = weekR.results[0];
+  const recent = (await adminOrderList(DB, {})).slice(0, 6);
+  return {
+    today: { orders_count: +td.orders_count, sales_usd: Number(td.sales_usd), sales_bs: money(Number(td.sales_usd) * rate), avg_ticket: Number(td.avg_ticket), verified_usd: Number(td.verified_usd), verified_bs: money(Number(td.verified_usd) * rate), yesterday_usd: Number(yR.results[0].sales_usd) },
+    week: { orders_count: +wkR.orders_count, sales_usd: Number(wkR.sales_usd), sales_bs: money(Number(wkR.sales_usd) * rate) },
+    pending_payments: +ppR.results[0].n, pending_orders: +poR.results[0].n, customers: +cR.results[0].n, low_stock_count: +lscR.results[0].n,
+    low_stock: lsR.results.map(r => ({ ...r, stock: Number(r.stock), min_stock: Number(r.min_stock) })),
+    top_products: tpR.results.map(r => ({ ...r, qty: +r.qty, revenue: Number(r.revenue) })),
+    status_counts: scR.results.map(r => ({ status: r.status, total: +r.total })), recent_orders: recent, exchange_rate: rate,
+  };
+}
+async function adminOrderList(DB, f) {
+  const where = []; const params = [];
+  const status = String(f.status ?? '');
+  if (status !== '' && Object.keys(ORDER_STATUS).includes(status)) { where.push('o.status = ?'); params.push(status); }
+  const ps = String(f.payment_status ?? '');
+  if (['pending', 'under_review', 'verified', 'rejected', 'partial'].includes(ps)) { where.push('o.payment_status = ?'); params.push(ps); }
+  const search = String(f.q ?? '').trim();
+  if (search !== '') { where.push('(o.code LIKE ? OR o.customer_name LIKE ? OR o.customer_phone LIKE ?)'); const like = `%${search}%`; params.push(like, like, like); }
+  const sql = `SELECT o.*, (SELECT COALESCE(SUM(quantity),0) FROM order_items WHERE order_id = o.id) AS items_count, d.name AS driver_name FROM orders o LEFT JOIN drivers d ON d.id = o.driver_id${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY o.created_at DESC, o.id DESC LIMIT 100`;
+  const { results } = await DB.prepare(sql).bind(...params).all();
+  return results.map(o => ({ ...o, id: +o.id, items_count: +o.items_count, total_usd: Number(o.total_usd), total_bs: Number(o.total_bs), status_label: ORDER_STATUS[o.status] || o.status,
+    payment_status_label: PAYMENT_STATUS[o.payment_status] || o.payment_status, type_label: ORDER_TYPES[o.order_type] || o.order_type,
+    delivery_status: o.delivery_status || 'unassigned', delivery_status_label: stageLabel(o.delivery_status || 'unassigned') }));
+}
+async function recipeFor(DB, productId, variantId, cache) {
+  const k = `${productId}:${variantId}`; if (cache.has(k)) return cache.get(k);
+  const { results } = await DB.prepare('SELECT inventory_item_id, quantity, variant_id FROM product_ingredients WHERE product_id = ? AND (variant_id = ? OR variant_id IS NULL)').bind(productId, variantId).all();
+  const vr = results.filter(r => r.variant_id !== null); const sel = vr.length ? vr : results.filter(r => r.variant_id === null);
+  cache.set(k, sel); return sel;
+}
+const moveStmts = (DB, itemId, delta, type, note, orderId, adminId, ts) => [
+  DB.prepare('UPDATE inventory_items SET stock = stock + ?, updated_at = ? WHERE id = ?').bind(delta, ts, itemId),
+  DB.prepare('INSERT INTO inventory_movements (inventory_item_id, movement_type, quantity, balance_after, note, order_id, admin_user_id, created_at) VALUES (?, ?, ?, (SELECT stock FROM inventory_items WHERE id = ?), ?, ?, ?, ?)')
+    .bind(itemId, type, delta, itemId, note, orderId, adminId, ts),
+];
+async function deductStatements(DB, order, adminId, ts) {
+  if (+order.inventory_deducted === 1) return [];
+  const { results: items } = await DB.prepare('SELECT id, product_id, variant_id, quantity FROM order_items WHERE order_id = ? AND product_id IS NOT NULL').bind(order.id).all();
+  const cache = new Map(); const stmts = [];
+  for (const item of items) for (const r of await recipeFor(DB, item.product_id, item.variant_id, cache)) {
+    const qty = Number(r.quantity) * +item.quantity; if (qty > 0) stmts.push(...moveStmts(DB, +r.inventory_item_id, -qty, 'sale', `Venta pedido #${order.id}`, order.id, adminId, ts));
+  }
+  stmts.push(DB.prepare('UPDATE orders SET inventory_deducted = 1 WHERE id = ?').bind(order.id));
+  return stmts;
+}
+async function restoreStatements(DB, order, adminId, ts) {
+  if (+order.inventory_deducted === 0) return [];
+  const { results } = await DB.prepare("SELECT inventory_item_id, SUM(quantity) AS total FROM inventory_movements WHERE order_id = ? AND movement_type = 'sale' GROUP BY inventory_item_id").bind(order.id).all();
+  const stmts = [];
+  for (const m of results) { const qty = Math.abs(Number(m.total)); if (qty > 0) stmts.push(...moveStmts(DB, +m.inventory_item_id, qty, 'sale_return', `Reversión pedido #${order.id}`, order.id, adminId, ts)); }
+  stmts.push(DB.prepare('UPDATE orders SET inventory_deducted = 0 WHERE id = ?').bind(order.id));
+  return stmts;
+}
+async function updateOrderStatus(DB, orderId, newStatus, admin, note = '') {
+  if (!Object.keys(ORDER_STATUS).includes(newStatus)) throw new ApiError('Estado inválido.');
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new ApiError('Pedido no encontrado.', 404);
+  const cur = order.status;
+  if (cur !== newStatus && !(TRANSITIONS[cur] || []).includes(newStatus)) throw new ApiError(`No se puede pasar de "${ORDER_STATUS[cur] || cur}" a "${ORDER_STATUS[newStatus]}".`);
+  const ts = nowSql(); const stmts = [];
+  if (newStatus === 'confirmed') stmts.push(...await deductStatements(DB, order, admin.id, ts));
+  if (newStatus === 'cancelled' && +order.inventory_deducted === 1) stmts.push(...await restoreStatements(DB, order, admin.id, ts));
+  stmts.push(DB.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').bind(newStatus, ts, orderId));
+  stmts.push(DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(orderId, newStatus, mbSub(String(note).trim() || `Estado actualizado a ${ORDER_STATUS[newStatus]}.`, 300), admin.name, ts));
+  if (newStatus === 'delivered') stmts.push(...await awardLoyalty(DB, order, admin.name));
+  await DB.batch(stmts);
+  return getOrderById(DB, orderId);
+}
+async function updatePaymentStatus(DB, orderId, action, admin, note = '') {
+  if (!['verify', 'reject'].includes(action)) throw new ApiError('Acción de pago inválida.');
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new ApiError('Pedido no encontrado.', 404);
+  const st = action === 'verify' ? 'verified' : 'rejected'; const ts = nowSql();
+  let message = action === 'verify' ? `Pago verificado por ${admin.name}.` : `Pago rechazado por ${admin.name}.`;
+  if (String(note).trim()) message += ` ${String(note).trim()}`;
+  await DB.batch([
+    DB.prepare('UPDATE payments SET status = ?, verified_by = ?, verified_at = ?, note = ? WHERE order_id = ?').bind(st, admin.id, ts, mbSub(String(note), 300) || null, orderId),
+    DB.prepare('UPDATE orders SET payment_status = ?, updated_at = ? WHERE id = ?').bind(st, ts, orderId),
+    DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(orderId, order.status, mbSub(message, 300), admin.name, ts),
+  ]);
+  return getOrderById(DB, orderId);
+}
+async function adminCustomers(DB, search) {
+  let sql = 'SELECT id, name, phone, email, cedula, points, orders_count, total_spent, created_at, updated_at FROM customers'; const params = [];
+  if (String(search).trim() !== '') { sql += ' WHERE name LIKE ? OR phone LIKE ? OR email LIKE ?'; const like = `%${String(search).trim()}%`; params.push(like, like, like); }
+  sql += ' ORDER BY updated_at DESC, id DESC LIMIT 200';
+  const { results } = await DB.prepare(sql).bind(...params).all();
+  return results.map(c => ({ ...c, id: +c.id, points: +c.points, orders_count: +c.orders_count, total_spent: Number(c.total_spent) }));
+}
+
+// ---- menú ----
+async function adminMenu(DB) {
+  const [cR, pR, vR, gR, oR, rR, iR, ctR] = await DB.batch([
+    DB.prepare('SELECT * FROM categories ORDER BY sort_order, id'), DB.prepare('SELECT * FROM products ORDER BY sort_order, id'),
+    DB.prepare('SELECT * FROM product_variants ORDER BY product_id, sort_order, id'), DB.prepare('SELECT * FROM option_groups ORDER BY product_id, sort_order, id'),
+    DB.prepare('SELECT * FROM options ORDER BY group_id, sort_order, id'),
+    DB.prepare('SELECT pi.*, ii.name AS inventory_name, ii.unit FROM product_ingredients pi INNER JOIN inventory_items ii ON ii.id = pi.inventory_item_id ORDER BY pi.product_id, ii.name'),
+    DB.prepare('SELECT * FROM inventory_items WHERE active = 1 ORDER BY name'), DB.prepare('SELECT category_id, COUNT(*) AS total FROM products GROUP BY category_id'),
+  ]);
+  const counts = new Map(ctR.results.map(r => [+r.category_id, +r.total]));
+  const categories = cR.results.map(c => ({ ...c, product_count: counts.get(+c.id) || 0 }));
+  const by = (rows, key) => { const m = new Map(); for (const r of rows) { const k = +r[key]; if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; };
+  const variants = by(vR.results, 'product_id'); const opts = by(oR.results, 'group_id'); const recipes = by(rR.results, 'product_id');
+  const groups = by(gR.results.map(g => ({ ...g, options: opts.get(+g.id) || [] })), 'product_id');
+  const products = pR.results.map(p => ({ ...p, variants: variants.get(+p.id) || [], option_groups: groups.get(+p.id) || [], recipe: recipes.get(+p.id) || [] }));
+  return { categories, products, inventory: iR.results };
+}
+async function uniqueSlug(DB, table, slug, ignoreId) {
+  const base = slug; let n = 2;
+  for (;;) {
+    const row = ignoreId ? await DB.prepare(`SELECT 1 AS x FROM ${table} WHERE slug = ? AND id <> ?`).bind(slug, ignoreId).first() : await DB.prepare(`SELECT 1 AS x FROM ${table} WHERE slug = ?`).bind(slug).first();
+    if (!row) return slug;
+    slug = `${base}-${n++}`;
+  }
+}
+async function saveCategory(DB, p) {
+  let id = safeInt(p.id ?? 0, 0); const name = String(p.name ?? '').trim();
+  if (name === '') throw new ApiError('El nombre de la categoría es obligatorio.');
+  const slug = await uniqueSlug(DB, 'categories', slugify(String(p.slug ?? '').trim() || name), id || null);
+  const data = [name, slug, String(p.description ?? '').trim(), String(p.emoji ?? '🍽️').trim() || '🍽️', String(p.accent ?? '#d84a2b').trim() || '#d84a2b', safeInt(p.sort_order ?? 0), truthy(p.active) ? 1 : 0];
+  if (id) await DB.prepare('UPDATE categories SET name=?, slug=?, description=?, emoji=?, accent=?, sort_order=?, active=? WHERE id=?').bind(...data, id).run();
+  else { const r = await DB.prepare('INSERT INTO categories (name, slug, description, emoji, accent, sort_order, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(...data, nowSql()).run(); id = +r.meta.last_row_id; }
+  return { id };
+}
+async function deleteCategory(DB, id) {
+  const n = await DB.prepare('SELECT COUNT(*) AS n FROM products WHERE category_id = ?').bind(id).first();
+  if (+n.n > 0) throw new ApiError('No puedes eliminar una categoría con productos. Muévelos o desactívalos primero.');
+  await DB.prepare('DELETE FROM categories WHERE id = ?').bind(id).run();
+}
+async function saveProduct(DB, p) {
+  let id = safeInt(p.id ?? 0, 0); const name = String(p.name ?? '').trim(); const categoryId = safeInt(p.category_id ?? 0, 0);
+  if (name === '') throw new ApiError('El nombre del producto es obligatorio.');
+  if (!(await DB.prepare('SELECT 1 AS x FROM categories WHERE id = ?').bind(categoryId).first())) throw new ApiError('Selecciona una categoría válida.');
+  const price = safeFloat(p.base_price); if (price < 0) throw new ApiError('El precio no puede ser negativo.');
+  const slug = await uniqueSlug(DB, 'products', slugify(String(p.slug ?? '').trim() || name), id || null);
+  const variants = Array.isArray(p.variants) ? p.variants : []; const groups = Array.isArray(p.option_groups) ? p.option_groups : []; const recipe = Array.isArray(p.recipe) ? p.recipe : [];
+  const ts = nowSql();
+  const fields = [categoryId, name, slug, String(p.description ?? '').trim(), money(price), String(p.emoji ?? '🍽️').trim() || '🍽️', String(p.badge ?? '').trim() || null,
+    truthy(p.available) ? 1 : 0, truthy(p.featured) ? 1 : 0, safeInt(p.prep_minutes ?? 20, 1, 240), String(p.pricing_rule ?? 'standard').trim() || 'standard', safeInt(p.sort_order ?? 0)];
+  const stmts = [];
+  if (id) {
+    if (!(await DB.prepare('SELECT 1 AS x FROM products WHERE id = ?').bind(id).first())) throw new ApiError('Producto no encontrado.', 404);
+    stmts.push(DB.prepare('UPDATE products SET category_id=?, name=?, slug=?, description=?, base_price=?, emoji=?, badge=?, available=?, featured=?, prep_minutes=?, pricing_rule=?, sort_order=?, updated_at=? WHERE id=?').bind(...fields, ts, id));
+    stmts.push(DB.prepare('DELETE FROM product_variants WHERE product_id = ?').bind(id), DB.prepare('DELETE FROM option_groups WHERE product_id = ?').bind(id), DB.prepare('DELETE FROM product_ingredients WHERE product_id = ?').bind(id));
+  } else {
+    stmts.push(DB.prepare('INSERT INTO products (category_id, name, slug, description, base_price, emoji, badge, available, featured, prep_minutes, pricing_rule, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(...fields, ts, ts));
+  }
+  const pid = id ? '?' : '(SELECT id FROM products WHERE slug = ?)'; const pidVal = id ? id : slug;
+  variants.forEach((v, i) => {
+    const vn = String(v && v.name || '').trim(); const vp = safeFloat(v && v.price); if (vn === '' || vp < 0) return;
+    stmts.push(DB.prepare(`INSERT INTO product_variants (product_id, name, price, is_default, sort_order) VALUES (${pid}, ?, ?, ?, ?)`).bind(pidVal, vn, money(vp), truthy(v.is_default) ? 1 : 0, i + 1));
+  });
+  groups.forEach((g, gi) => {
+    const gn = String(g && g.name || '').trim(); if (gn === '') return;
+    const type = g.group_type === 'multiple' ? 'multiple' : 'single';
+    let min = safeInt(g.min_select ?? 0, 0, 50); let max = safeInt(g.max_select ?? 1, 1, 50); if (max < min) max = min;
+    if (type === 'single') { max = 1; min = truthy(g.is_required) ? 1 : 0; }
+    stmts.push(DB.prepare(`INSERT INTO option_groups (product_id, name, group_type, is_required, min_select, max_select, pricing_rule, helper_text, sort_order) VALUES (${pid}, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(pidVal, gn, type, truthy(g.is_required) ? 1 : 0, min, max, String(g.pricing_rule ?? 'standard').trim() || 'standard', String(g.helper_text ?? '').trim() || null, gi + 1));
+    (Array.isArray(g.options) ? g.options : []).forEach((o, oi) => {
+      const on = String(o && o.name || '').trim(); if (on === '') return;
+      stmts.push(DB.prepare(`INSERT INTO options (group_id, name, price_delta, is_default, active, sort_order) VALUES ((SELECT id FROM option_groups WHERE product_id = ${pid} AND sort_order = ?), ?, ?, ?, ?, ?)`)
+        .bind(pidVal, gi + 1, on, money(safeFloat(o.price_delta)), truthy(o.is_default) ? 1 : 0, 'active' in o ? (truthy(o.active) ? 1 : 0) : 1, oi + 1));
+    });
+  });
+  const ing = new Map();
+  for (const r of recipe) { const iid = safeInt((r && r.inventory_item_id) ?? 0, 0); const q = safeFloat(r && r.quantity); if (iid > 0 && q > 0) ing.set(iid, q); }
+  if (ing.size) {
+    const ph = [...ing.keys()].map(() => '?').join(',');
+    const known = new Set((await DB.prepare(`SELECT id FROM inventory_items WHERE id IN (${ph})`).bind(...ing.keys()).all()).results.map(r => +r.id));
+    for (const [iid, q] of ing) if (known.has(iid)) stmts.push(DB.prepare(`INSERT INTO product_ingredients (product_id, variant_id, inventory_item_id, quantity) VALUES (${pid}, NULL, ?, ?)`).bind(pidVal, iid, q));
+  }
+  await DB.batch(stmts);
+  if (!id) id = +(await DB.prepare('SELECT id FROM products WHERE slug = ?').bind(slug).first()).id;
+  return { id };
+}
+
+// ---- inventario ----
+const UNITS = {
+  kg: { label: 'Kilos', short: 'kg', dimension: 'mass', factor: 1000, precision: 3 }, g: { label: 'Gramos', short: 'g', dimension: 'mass', factor: 1, precision: 2 },
+  L: { label: 'Litros', short: 'L', dimension: 'volume', factor: 1000, precision: 3 }, ml: { label: 'Mililitros', short: 'ml', dimension: 'volume', factor: 1, precision: 2 },
+  und: { label: 'Unidades', short: 'und', dimension: 'count', factor: 1, precision: 2 },
+};
+const UNIT_MAP = { kg: 'kg', kilo: 'kg', kilos: 'kg', kilogramo: 'kg', kilogramos: 'kg', g: 'g', gr: 'g', gramo: 'g', gramos: 'g', l: 'L', lt: 'L', lts: 'L', litro: 'L', litros: 'L',
+  ml: 'ml', mililitro: 'ml', mililitros: 'ml', und: 'und', un: 'und', unidad: 'und', unidades: 'und', paquete: 'und', paquetes: 'und' };
+const normalizeUnit = u => UNIT_MAP[String(u).trim().toLowerCase()] || 'und';
+const unitsCatalog = () => Object.entries(UNITS).map(([value, m]) => ({ value, ...m }));
+function conversionFactor(from, to) { from = normalizeUnit(from); to = normalizeUnit(to); if (from === to) return 1; const a = UNITS[from]; const b = UNITS[to]; return a.dimension !== b.dimension ? null : a.factor / b.factor; }
+async function inventoryPayload(DB) {
+  const [iR, mR] = await DB.batch([
+    DB.prepare('SELECT * FROM inventory_items ORDER BY active DESC, name'),
+    DB.prepare('SELECT m.*, i.name AS inventory_name, i.unit FROM inventory_movements m INNER JOIN inventory_items i ON i.id = m.inventory_item_id ORDER BY m.created_at DESC, m.id DESC LIMIT 80'),
+  ]);
+  const todayMs = Date.parse(`${today()}T00:00:00Z`); let totalValue = 0;
+  const items = iR.results.map(it => {
+    const unit = normalizeUnit(it.unit); const meta = UNITS[unit];
+    const o = { ...it, unit, unit_label: meta.label, unit_short: meta.short, precision: meta.precision, stock: Number(it.stock), min_stock: Number(it.min_stock), unit_cost: Number(it.unit_cost) };
+    o.value = money(o.stock * o.unit_cost); o.total_value = o.value; o.low_stock = o.stock <= o.min_stock;
+    o.expired = false; o.expiring_soon = false; o.days_to_expiry = null; o.expiry_label = null;
+    if (it.expiry_date && /^\d{4}-\d{2}-\d{2}/.test(String(it.expiry_date))) {
+      const d = String(it.expiry_date).slice(0, 10); const days = Math.round((Date.parse(`${d}T00:00:00Z`) - todayMs) / 86400000);
+      if (Number.isFinite(days)) { o.days_to_expiry = days; o.expired = days < 0; o.expiring_soon = days >= 0 && days <= 7; o.expiry_label = `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`; }
+    }
+    totalValue += o.value; return o;
+  });
+  const movements = mR.results.map(m => { const unit = normalizeUnit(m.unit); return { ...m, quantity: Number(m.quantity), unit, unit_short: UNITS[unit].short }; });
+  return { items, movements, total_value: money(totalValue), units: unitsCatalog() };
+}
+async function saveInventoryItem(DB, p) {
+  let id = safeInt(p.id ?? 0, 0); const name = String(p.name ?? '').trim();
+  if (name === '') throw new ApiError('El nombre del insumo es obligatorio.');
+  const unit = normalizeUnit(p.unit ?? 'und'); const stock = Math.max(0, safeFloat(p.stock)); const minStock = Math.max(0, safeFloat(p.min_stock)); const cost = Math.max(0, safeFloat(p.unit_cost));
+  const active = 'active' in p ? (truthy(p.active) ? 1 : 0) : 1;
+  let expiry = String(p.expiry_date ?? '').trim();
+  if (expiry !== '') { const d = new Date(`${expiry}T00:00:00Z`); if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== expiry) throw new ApiError('La fecha de caducidad no es válida.'); } else expiry = null;
+  const ts = nowSql(); let existing = null; let factor = null;
+  if (id) {
+    existing = await DB.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(id).first();
+    if (!existing) throw new ApiError('Insumo no encontrado.');
+    if (normalizeUnit(existing.unit) !== unit) {
+      factor = conversionFactor(existing.unit, unit);
+      if (factor === null && +(await DB.prepare('SELECT COUNT(*) AS n FROM product_ingredients WHERE inventory_item_id = ?').bind(id).first()).n > 0)
+        throw new ApiError('No puedes cambiar entre unidades de peso, volumen y conteo mientras el insumo tenga recetas asociadas.');
+    }
+  }
+  const stmts = [];
+  if (id) {
+    if (factor !== null && Math.abs(factor - 1) > 0.000001) stmts.push(DB.prepare('UPDATE product_ingredients SET quantity = quantity * ? WHERE inventory_item_id = ?').bind(factor, id));
+    stmts.push(DB.prepare('UPDATE inventory_items SET name=?, unit=?, stock=?, min_stock=?, unit_cost=?, expiry_date=?, active=?, updated_at=? WHERE id=?').bind(name, unit, stock, minStock, cost, expiry, active, ts, id));
+    await DB.batch(stmts);
+  } else {
+    const r = await DB.prepare('INSERT INTO inventory_items (name, unit, stock, min_stock, unit_cost, expiry_date, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(name, unit, stock, minStock, cost, expiry, active, ts, ts).run();
+    id = +r.meta.last_row_id;
+  }
+  return { id };
+}
+async function recordInventoryMovement(DB, itemId, type, quantity, note, adminId) {
+  if (!['waste', 'restock', 'adjustment'].includes(type)) throw new ApiError('Tipo de movimiento inválido.');
+  const item = await DB.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(itemId).first();
+  if (!item) throw new ApiError('Insumo no encontrado.');
+  let delta; let label;
+  if (type === 'adjustment') { delta = quantity - Number(item.stock); label = 'Ajuste de inventario'; }
+  else if (type === 'waste') { if (quantity <= 0) throw new ApiError('Indica una cantidad de merma mayor a cero.'); delta = -Math.abs(quantity); label = 'Merma'; }
+  else { if (quantity <= 0) throw new ApiError('Indica una cantidad mayor a cero.'); delta = Math.abs(quantity); label = 'Reposición'; }
+  if (delta === 0) return { stock: Number(item.stock) };
+  await DB.batch(moveStmts(DB, itemId, delta, type, String(note || label).trim(), null, adminId, nowSql()));
+  return { stock: Number((await DB.prepare('SELECT stock FROM inventory_items WHERE id = ?').bind(itemId).first()).stock) };
+}
+
+// =====================================================================
 // Enrutador de /api/index.php?action=admin/...
 // =====================================================================
 async function handleAdmin(action, request, env) {
@@ -809,7 +1521,22 @@ async function handleAdmin(action, request, env) {
   if (action === 'admin/driver/delete' && method === 'POST') { await deleteDriver(DB, safeInt((await jsonBody(request)).id ?? 0)); return ok({ deleted: true }); }
   if (action === 'admin/order/assign' && method === 'POST') { const b = await jsonBody(request); return ok(await assignDriver(DB, safeInt(b.order_id ?? 0), safeInt(b.driver_id ?? 0), user, String(b.note ?? ''))); }
   if (action === 'admin/order' && method === 'GET') return ok(await getOrderById(DB, safeInt(new URL(request.url).searchParams.get('id') ?? 0)));
-  if (action in PERMISSION_FOR_ACTION) return fail('Esta sección se está migrando a Cloudflare y estará disponible pronto.', 501);
+  const qs = new URL(request.url).searchParams;
+  if (action === 'admin/dashboard') return ok(await dashboard(DB));
+  if (action === 'admin/orders') return ok(await adminOrderList(DB, Object.fromEntries(qs)));
+  if (action === 'admin/order/status' && method === 'POST') { const b = await jsonBody(request); return ok(await updateOrderStatus(DB, safeInt(b.order_id ?? 0, 0), String(b.status ?? ''), user, String(b.note ?? ''))); }
+  if (action === 'admin/order/payment' && method === 'POST') { const b = await jsonBody(request); return ok(await updatePaymentStatus(DB, safeInt(b.order_id ?? 0, 0), String(b.action ?? 'verify'), user, String(b.note ?? ''))); }
+  if (action === 'admin/order/whatsapp') { const full = await getOrderById(DB, safeInt(qs.get('id') ?? 0, 0)); const st = await settingsMap(DB); return ok({ url: whatsappUrl(full, st), message: whatsappComanda(full, st) }); }
+  if (action === 'admin/menu') return ok(await adminMenu(DB));
+  if (action === 'admin/product/save' && method === 'POST') return ok(await saveProduct(DB, await jsonBody(request)));
+  if (action === 'admin/product/delete' && method === 'POST') { await DB.prepare('DELETE FROM products WHERE id = ?').bind(safeInt((await jsonBody(request)).id ?? 0, 0)).run(); return ok({ deleted: true }); }
+  if (action === 'admin/category/save' && method === 'POST') return ok(await saveCategory(DB, await jsonBody(request)));
+  if (action === 'admin/category/delete' && method === 'POST') { await deleteCategory(DB, safeInt((await jsonBody(request)).id ?? 0, 0)); return ok({ deleted: true }); }
+  if (action === 'admin/inventory') return ok(await inventoryPayload(DB));
+  if (action === 'admin/inventory/save' && method === 'POST') return ok(await saveInventoryItem(DB, await jsonBody(request)));
+  if (action === 'admin/inventory/movement' && method === 'POST') { const b = await jsonBody(request); return ok(await recordInventoryMovement(DB, safeInt(b.inventory_item_id ?? 0, 0), String(b.movement_type ?? ''), safeFloat(b.quantity), String(b.note ?? ''), user.id)); }
+  if (action === 'admin/customers') return ok(await adminCustomers(DB, String(qs.get('q') ?? '')));
+  if (action in PERMISSION_FOR_ACTION) return fail('Acción no disponible.', 501);
   return fail('Acción administrativa no encontrada.', 404);
 }
 
@@ -821,6 +1548,7 @@ async function handleApi(request, env) {
   try {
     if (action.startsWith('admin/')) return await handleAdmin(action, request, env);
     if (action.startsWith('driver/')) return await handleDriver(action, request, env);
+    { const r = await handlePublic(action, request, env); if (r) return r; }
     if (action === 'health') return ok({ version: VERSION, time: localNow().iso, platform: 'cloudflare-workers+d1' });
     if (action === 'bootstrap') {
       if (request.method !== 'GET') return fail('Método no permitido.', 405);
