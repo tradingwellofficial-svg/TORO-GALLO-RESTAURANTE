@@ -195,6 +195,6 @@ r = await call('admin/inventory', { admin:true }); check('movimientos con saldo'
 r = await call('admin/dashboard'); check('dashboard sin sesión → 401', r.status === 401);
 r = await call('admin/order/status', { method:'POST', body:{} }); check('estado sin sesión → 401', r.status === 401);
 // límite de pedidos por IP
-let lim = null; for (let i = 0; i < 14; i++) { const x = await call('order', { method:'POST', ip:'9.9.9.9', body:{ order_type:'pickup', customer:cust, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'efectivo_usd'}] } }); if (x.status === 429) { lim = i; break; } }
-check('límite de pedidos por IP (429)', lim === 12, String(lim));
+let lim = null; for (let i = 0; i < 44; i++) { const x = await call('order', { method:'POST', ip:'9.9.9.9', body:{ order_type:'pickup', customer:cust, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'efectivo_usd'}] } }); if (x.status === 429) { lim = i; break; } }
+check('límite de pedidos por IP (429)', lim === 40, String(lim));
 console.log(`\n${pass} correctas, ${bad} fallas`); process.exit(bad ? 1 : 0);

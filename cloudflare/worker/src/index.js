@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.1.3-cf6';
+const VERSION = '1.1.3-cf7';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -1034,7 +1034,7 @@ async function generateOrderCode(DB) {
 async function createOrder(DB, request, payload) {
   const ip = request.headers.get('CF-Connecting-IP') || 'local'; const rlKey = `order:${ip}`; const nowS = Math.floor(Date.now() / 1000);
   const rl = await DB.prepare('SELECT count, until FROM login_attempts WHERE key = ?').bind(rlKey).first();
-  if (rl && rl.until > nowS && rl.count >= 12) throw new ApiError('Hicimos muchos intentos de pedido. Escríbenos por WhatsApp para ayudarte.', 429);
+  if (rl && rl.until > nowS && rl.count >= 40) throw new ApiError('Hicimos muchos intentos de pedido. Escríbenos por WhatsApp para ayudarte.', 429);
   const s = await settingsMap(DB); const rate = rateOf(s);
   const orderType = String(payload.order_type ?? 'delivery');
   if (!['delivery', 'pickup', 'dinein'].includes(orderType)) throw new ApiError('Selecciona una modalidad de entrega válida.');
@@ -1542,7 +1542,6 @@ async function handleAdmin(action, request, env) {
   if (action === 'admin/inventory/save' && method === 'POST') return ok(await saveInventoryItem(DB, await jsonBody(request)));
   if (action === 'admin/inventory/movement' && method === 'POST') { const b = await jsonBody(request); return ok(await recordInventoryMovement(DB, safeInt(b.inventory_item_id ?? 0, 0), String(b.movement_type ?? ''), safeFloat(b.quantity), String(b.note ?? ''), user.id)); }
   if (action === 'admin/customers') return ok(await adminCustomers(DB, String(qs.get('q') ?? '')));
-  if (action in PERMISSION_FOR_ACTION) return fail('Acción no disponible.', 501);
   return fail('Acción administrativa no encontrada.', 404);
 }
 
@@ -1565,7 +1564,7 @@ async function handleApi(request, env) {
     console.error('API error', e && e.message);
     return fail('Ocurrió un error inesperado. Intenta nuevamente.', 500);
   }
-  return fail('Esta función se está migrando a Cloudflare y estará disponible pronto. Por ahora haz tu pedido por WhatsApp.', 501);
+  return fail('Acción no encontrada.', 404);
 }
 
 // ---- sitio estático ----
@@ -1578,8 +1577,19 @@ async function serveStatic(request, url) {
   if (path.includes('..') || /\/\./.test(path)) return new Response('No encontrado', { status: 404 });
   const ext = (path.split('.').pop() || '').toLowerCase();
   if (!MIME[ext]) return new Response('No encontrado', { status: 404 });
-  const upstream = await fetch(`${STATIC_BASE}${path}`, { cf: { cacheTtl: 900, cacheEverything: true } });
-  if (!upstream.ok) return new Response('No encontrado', { status: 404 });
+  const hasCache = typeof caches !== 'undefined' && caches.default;
+  const staleKey = new Request(`https://stale.torogallo.internal${path}`);
+  let upstream = null;
+  try { upstream = await fetch(`${STATIC_BASE}${path}`, { cf: { cacheTtl: 900, cacheEverything: true }, signal: AbortSignal.timeout(10000) }); } catch (_) { upstream = null; }
+  if (upstream && upstream.ok) {
+    if (hasCache) { try { await caches.default.put(staleKey, new Response(upstream.clone().body, { headers: { 'Cache-Control': 'public, max-age=2592000' } })); } catch (_) {} }
+  } else if (upstream && upstream.status === 404) {
+    return new Response('No encontrado', { status: 404 });
+  } else {
+    const stale = hasCache ? await caches.default.match(staleKey).catch(() => null) : null;
+    if (!stale) return new Response('Servicio temporalmente no disponible. Intenta de nuevo en un momento.', { status: 503, headers: { 'Retry-After': '30', 'Content-Type': 'text/plain; charset=utf-8' } });
+    upstream = stale;
+  }
   const headers = new Headers({ 'Content-Type': MIME[ext], 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN' });
   headers.set('Cache-Control', path === '/sw.js' ? 'no-cache' : ext === 'html' ? 'public, max-age=300' : 'public, max-age=86400');
   if (ext === 'html') for (const [k, v] of Object.entries(HTML_HEADERS)) headers.set(k, v);
