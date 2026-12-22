@@ -9,7 +9,8 @@ Rama `cloudflare-migration`. Reescribe el backend PHP/MySQL como un Worker de Cl
 | 2 | Pedidos (`order`, `order-status`), geolocalización, lealtad, favoritos, reseñas | Pendiente |
 | 3a | Panel administrador (`/admin`): login, sesión, usuarios y permisos, ajustes (horario, tasa, zonas, Pago Móvil), cambio de clave | **Hecho** |
 | 3b | Panel administrador: pedidos, resumen, menú, inventario, clientes, repartidores | Pendiente |
-| 4 | Panel de repartidores (`/transporte`) y subida de comprobantes/fotos | Pendiente |
+| 4a | Panel de repartidores (`/transporte`): registro con fotos, aprobación, acceso, disponibilidad, pedidos asignados y etapas de entrega; gestión desde el admin | **Hecho** |
+| 4b | Subida de comprobantes de pago (depende de pedidos) | Pendiente |
 
 Mientras una función no esté migrada, la API responde `501` con un mensaje claro.
 
@@ -21,6 +22,6 @@ Mientras una función no esté migrada, la API responde `501` con un mensaje cla
 
 ## Notas técnicas
 - **Archivos estáticos:** por ahora el Worker los toma de esta rama en GitHub (`raw.githubusercontent.com`) con caché en el borde. Es un puente temporal: el despliegue definitivo usará Workers Static Assets con el flujo `cloudflare-deploy.yml`.
-- **R2 (comprobantes y fotos):** requiere activar R2 en el panel de Cloudflare. Hasta entonces los archivos subidos se guardarán en D1.
+- **R2 (comprobantes y fotos):** requiere activar R2 en el panel de Cloudflare. Mientras tanto las fotos se guardan en D1 (tabla `files`, máx. 1.4 MB; el navegador las reduce antes de enviarlas) y solo se sirven con sesión autorizada.
 - **Contraseñas:** los hashes bcrypt de PHP no se pueden verificar en el plan gratuito de Workers (límite de CPU), así que el administrador usa PBKDF2 (100 000 iteraciones). Sesión en cookie firmada HttpOnly; la clave de firma vive en D1 (`app_secrets`).
 - **Secretos:** nunca subir tokens ni contraseñas.
