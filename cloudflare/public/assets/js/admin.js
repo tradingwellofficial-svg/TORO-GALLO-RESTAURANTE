@@ -768,8 +768,7 @@
             `;
 
         const deliveryInfo = order.order_type === 'delivery'
-            ? `<div class="meta-box"><span>Zona</span><strong>${esc(order.delivery_zone_name || '—')}</strong></div>
-               <div class="meta-box"><span>Dirección</span><strong>${esc(order.delivery_address || '—')}</strong></div>
+            ? `<div class="meta-box" style="grid-column:span 2"><span>Dirección de entrega</span><strong>${esc(order.delivery_address || '—')}</strong></div>
                ${order.delivery_lat !== null && order.delivery_lng !== null ? `<div class="meta-box"><span>Ubicación GPS</span><strong><a class="driver-phone" href="https://www.google.com/maps?q=${encodeURIComponent(`${order.delivery_lat},${order.delivery_lng}`)}" target="_blank" rel="noopener">Abrir en el mapa →</a></strong></div>` : ''}
                ${order.delivery_reference ? `<div class="meta-box" style="grid-column:span 2"><span>Referencia</span><strong>${esc(order.delivery_reference)}</strong></div>` : ''}`
             : order.order_type === 'dinein'
@@ -2152,7 +2151,7 @@
                         <div class="strong" style="font-size:12.5px">${esc(order.customer_name)}</div>
                         <div class="muted">${esc(order.customer_phone || '')}</div>
                     </td>
-                    <td><div class="delivery-address-cell">${esc(order.delivery_address || '—')}</div><div class="muted">${esc(order.delivery_zone_name || '')}</div></td>
+                    <td><div class="delivery-address-cell">${esc(order.delivery_address || '—')}</div></td>
                     <td><span class="tag ${order.driver_id ? 'gold' : ''}">${esc(order.delivery_stage_label || DELIVERY_STAGE_LABELS[order.delivery_status] || 'Sin repartidor')}</span></td>
                     <td><div class="delivery-assign-cell">${select}</div></td>
                 </tr>
