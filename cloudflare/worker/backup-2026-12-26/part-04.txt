@@ -1,0 +1,144 @@
+.name : '';
+  const current = order.delivery_status || 'assigned';
+  const required = { at_restaurant: ['assigned'], on_route: ['at_restaurant'], delivered: ['on_route'], confirmed: ['delivered'] };
+  if (current === stage) throw new ApiError('Ese paso ya quedó registrado.');
+  if (!required[stage].includes(current)) throw new ApiError(`Completa los pasos anteriores antes de marcar "${stageLabel(stage)}".`);
+  if (stage !== 'confirmed' && order.status === 'pending_confirmation') throw new ApiError('El restaurante aún no ha confirmado este pedido.');
+  if (stage !== 'confirmed' && order.status === 'delivered') throw new ApiError('El pedido ya fue marcado como entregado por el equipo.');
+  const okc = validCoords(lat, lng);
+  const latV = okc ? Math.round(Number(lat) * 1e7) / 1e7 : null; const lngV = okc ? Math.round(Number(lng) * 1e7) / 1e7 : null;
+  const defaults = { at_restaurant: 'Pedido recibido en el restaurante.', on_route: 'Repartidor en camino al cliente.', delivered: 'Pedido entregado al cliente.', confirmed: 'Entrega confirmada con éxito.' };
+  const eventNote = mbSub(String(note).trim() || defaults[stage], 300);
+  let newStatus = null; let statusNote = null;
+  if (stage === 'on_route' && order.status !== 'on_the_way' && ['confirmed', 'preparing', 'ready'].includes(order.status)) { newStatus = 'on_the_way'; statusNote = `En camino con ${driverName}.`; }
+  else if (stage === 'delivered' && order.status !== 'delivered') { newStatus = 'delivered'; statusNote = `Pedido entregado por ${driverName}.`; }
+  else if (stage === 'confirmed') statusNote = `Entrega confirmada por ${driverName}.`;
+  const ts = nowSql();
+  const stmts = [
+    DB.prepare('UPDATE orders SET delivery_status = ?, updated_at = ? WHERE id = ?').bind(stage, ts, orderId),
+    DB.prepare('INSERT INTO order_delivery_events (order_id, driver_id, stage, note, lat, lng, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(orderId, driverId, stage, eventNote, latV, lngV, ts),
+  ];
+  if (newStatus) { stmts.push(DB.prepare('UPDATE orders SET status = ? WHERE id = ?').bind(newStatus, orderId)); if (newStatus === 'delivered') stmts.push(...await awardLoyalty(DB, order, driverName)); }
+  if (statusNote) stmts.push(DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(orderId, newStatus || order.status, mbSub(statusNote, 300), driverName || 'Transporte', ts));
+  await DB.batch(stmts);
+  return getOrderById(DB, orderId);
+}
+async function assignDriver(DB, orderId, driverId, admin, note = '') {
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new ApiError('Pedido no encontrado.', 404);
+  if (order.order_type !== 'delivery') throw new ApiError('Solo los pedidos de delivery pueden asignarse a un repartidor.');
+  if (['delivered', 'cancelled'].includes(order.status)) throw new ApiError('Este pedido ya está cerrado y no puede reasignarse.');
+  const ts = nowSql();
+  if (driverId <= 0) {
+    await DB.batch([
+      DB.prepare("UPDATE orders SET driver_id = NULL, delivery_status = 'unassigned', updated_at = ? WHERE id = ?").bind(ts, orderId),
+      DB.prepare("INSERT INTO order_delivery_events (order_id, driver_id, stage, note, created_at) VALUES (?, NULL, 'unassigned', ?, ?)").bind(orderId, mbSub(String(note).trim() || 'Repartidor retirado del pedido.', 300), ts),
+      DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(orderId, order.status, 'Pedido sin repartidor asignado.', admin.name, ts),
+    ]);
+    return getOrderById(DB, orderId);
+  }
+  const driver = await DB.prepare('SELECT * FROM drivers WHERE id = ? LIMIT 1').bind(driverId).first();
+  if (!driver || !+driver.active) throw new ApiError('Selecciona un repartidor activo.');
+  const message = mbSub(String(note).trim() || `Pedido asignado a ${driver.name}.`, 300);
+  await DB.batch([
+    DB.prepare("UPDATE orders SET driver_id = ?, delivery_status = 'assigned', updated_at = ? WHERE id = ?").bind(driverId, ts, orderId),
+    DB.prepare("INSERT INTO order_delivery_events (order_id, driver_id, stage, note, created_at) VALUES (?, ?, 'assigned', ?, ?)").bind(orderId, driverId, message, ts),
+    DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(orderId, order.status, message, admin.name, ts),
+  ]);
+  return getOrderById(DB, orderId);
+}
+
+// ---- gestión de repartidores (panel administrador) ----
+async function listDrivers(DB) {
+  const [dR, oR, rR] = await DB.batch([
+    DB.prepare(`SELECT d.*, (SELECT COUNT(*) FROM orders o WHERE o.driver_id = d.id AND o.status NOT IN ('delivered','cancelled')) AS active_orders,
+      (SELECT COUNT(*) FROM orders o WHERE o.driver_id = d.id AND o.delivery_status = 'confirmed' AND substr(o.updated_at, 1, 10) = ?) AS delivered_today
+      FROM drivers d ORDER BY d.active DESC, (d.availability = 'available') DESC, d.name`).bind(today()),
+    DB.prepare(`SELECT o.id, o.code, o.status, o.delivery_status, o.customer_name, o.customer_phone, o.delivery_address, o.delivery_zone_name, o.total_usd, o.driver_id, o.created_at, d.name AS driver_name
+      FROM orders o LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.order_type = 'delivery' AND o.status NOT IN ('delivered','cancelled') ORDER BY o.created_at DESC LIMIT 60`),
+    DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE delivery_status IN ('at_restaurant','on_route')"),
+  ]);
+  const drivers = dR.results.map(r => ({ ...presentDriver(r), active_orders: +r.active_orders, delivered_today: +r.delivered_today }));
+  const deliveryOrders = oR.results.map(r => ({ ...r, id: +r.id, driver_id: r.driver_id !== null ? +r.driver_id : null, total_usd: Number(r.total_usd), delivery_stage_label: stageLabel(String(r.delivery_status)) }));
+  return { drivers, stats: { total: drivers.length, active: drivers.filter(d => d.active === 1).length, available: drivers.filter(d => d.active === 1 && d.availability === 'available').length,
+    pending: drivers.filter(d => d.active === 0).length, on_route: +rR.results[0].n }, vehicle_types: VEHICLE_TYPES, delivery_orders: deliveryOrders };
+}
+async function getDriver(DB, id) {
+  const d = await DB.prepare('SELECT * FROM drivers WHERE id = ? LIMIT 1').bind(id).first();
+  return d ? presentDriver(d, await driverCounts(DB, id)) : null;
+}
+async function saveDriver(DB, p) {
+  const id = safeInt(p.id ?? 0); const name = String(p.name ?? '').trim(); const email = String(p.email ?? '').trim().toLowerCase(); const password = String(p.password ?? '');
+  const documentId = mbSub(String(p.document_id ?? '').trim(), 40); const phone = mbSub(String(p.phone ?? '').trim(), 40); const pn = phoneNormalized(phone);
+  let vehicleType = String(p.vehicle_type ?? 'moto'); const brand = mbSub(String(p.vehicle_brand ?? '').trim(), 80); const model = mbSub(String(p.vehicle_model ?? '').trim(), 80);
+  const color = mbSub(String(p.vehicle_color ?? '').trim(), 60); const plate = mbSub(String(p.vehicle_plate ?? '').trim(), 30).toUpperCase();
+  let availability = String(p.availability ?? 'available'); const active = 'active' in p ? (truthy(p.active) ? 1 : 0) : 1;
+  if (Array.from(name).length < 3) throw new ApiError('Escribe el nombre completo del repartidor.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError('Escribe un correo válido.');
+  if (!id && password.length < 8) throw new ApiError('La contraseña debe tener al menos 8 caracteres.');
+  if (password !== '' && password.length < 8) throw new ApiError('La nueva contraseña debe tener al menos 8 caracteres.');
+  if (Array.from(documentId).length < 5) throw new ApiError('Indica la cédula o documento del repartidor.');
+  if (pn.length < 10) throw new ApiError('Indica un teléfono válido.');
+  if (plate === '') throw new ApiError('Indica la placa del vehículo.');
+  if (!(vehicleType in VEHICLE_TYPES)) vehicleType = 'otro';
+  if (!['available', 'off_duty'].includes(availability)) availability = 'available';
+  let existing = null;
+  if (id) { existing = await DB.prepare('SELECT * FROM drivers WHERE id = ?').bind(id).first(); if (!existing) throw new ApiError('Repartidor no encontrado.', 404); }
+  if (await DB.prepare('SELECT id FROM drivers WHERE email = ? AND id <> ? LIMIT 1').bind(email, id).first()) throw new ApiError('Ya existe un repartidor con ese correo.');
+  const photo = decodeImage(p.photo_data); const docPhoto = decodeImage(p.document_photo_data);
+  let driverId = id;
+  if (id) {
+    const f = [name, email, documentId, phone, pn, vehicleType, brand, model, color, plate, availability, active];
+    if (password !== '') await DB.prepare('UPDATE drivers SET name=?, email=?, document_id=?, phone=?, phone_normalized=?, vehicle_type=?, vehicle_brand=?, vehicle_model=?, vehicle_color=?, vehicle_plate=?, availability=?, active=?, password_hash=? WHERE id=?').bind(...f, await hashPassword(password), id).run();
+    else await DB.prepare('UPDATE drivers SET name=?, email=?, document_id=?, phone=?, phone_normalized=?, vehicle_type=?, vehicle_brand=?, vehicle_model=?, vehicle_color=?, vehicle_plate=?, availability=?, active=? WHERE id=?').bind(...f, id).run();
+  } else {
+    const r = await DB.prepare('INSERT INTO drivers (name, email, password_hash, document_id, phone, phone_normalized, vehicle_type, vehicle_brand, vehicle_model, vehicle_color, vehicle_plate, availability, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(name, email, await hashPassword(password), documentId, phone, pn, vehicleType, brand, model, color, plate, availability, active, nowSql()).run();
+    driverId = r.meta.last_row_id;
+  }
+  if (photo) { await removeFile(DB, existing && existing.photo_path); await storePhoto(DB, driverId, photo, 'photo'); }
+  else if (truthy(p.remove_photo)) { await removeFile(DB, existing && existing.photo_path); await DB.prepare('UPDATE drivers SET photo_path = NULL WHERE id = ?').bind(driverId).run(); }
+  if (docPhoto) { await removeFile(DB, existing && existing.document_photo_path); await storePhoto(DB, driverId, docPhoto, 'document'); }
+  else if (truthy(p.remove_document_photo)) { await removeFile(DB, existing && existing.document_photo_path); await DB.prepare('UPDATE drivers SET document_photo_path = NULL WHERE id = ?').bind(driverId).run(); }
+  return { id: driverId };
+}
+async function deleteDriver(DB, id) {
+  const d = await DB.prepare('SELECT * FROM drivers WHERE id = ?').bind(id).first();
+  if (!d) throw new ApiError('Repartidor no encontrado.', 404);
+  const n = +(await DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE driver_id = ? AND status NOT IN ('delivered','cancelled')").bind(id).first()).n;
+  if (n > 0) throw new ApiError('No puedes eliminar un repartidor con pedidos activos. Reasigna sus pedidos primero.');
+  await removeFile(DB, d.photo_path); await removeFile(DB, d.document_photo_path);
+  await DB.batch([DB.prepare('UPDATE orders SET driver_id = NULL WHERE driver_id = ?').bind(id), DB.prepare('DELETE FROM drivers WHERE id = ?').bind(id)]);
+}
+
+// ---- API de repartidores ----
+async function driverPayload(DB, driver, csrf) {
+  const orders = await assignedOrders(DB, driver.id);
+  return { driver, csrf, stats: { active: orders.active.length, delivered_today: orders.stats.delivered_today } };
+}
+async function handleDriver(action, request, env) {
+  const DB = env.DB; const method = request.method;
+  if (action === 'driver/register') {
+    if (method !== 'POST') return fail('Método no permitido.', 405);
+    const p = await jsonBody(request);
+    const name = String(p.name ?? '').trim(); const email = String(p.email ?? '').trim().toLowerCase(); const password = String(p.password ?? '');
+    const documentId = String(p.document_id ?? '').trim(); const phone = String(p.phone ?? '').trim(); const pn = phoneNormalized(phone);
+    let vehicleType = String(p.vehicle_type ?? 'moto'); const plate = mbSub(String(p.vehicle_plate ?? '').trim(), 30).toUpperCase();
+    if (Array.from(name).length < 3) return fail('Escribe tu nombre y apellido.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('Escribe un correo válido.');
+    if (password.length < 8) return fail('La contraseña debe tener al menos 8 caracteres.');
+    if (Array.from(documentId).length < 5) return fail('Indica tu cédula o documento de identidad.');
+    if (pn.length < 10) return fail('Indica un teléfono válido (ej. 0414-0000000).');
+    if (!(vehicleType in VEHICLE_TYPES)) vehicleType = 'otro';
+    if (plate === '') return fail('Indica la placa o identificación de tu vehículo.');
+    if (await DB.prepare('SELECT id FROM drivers WHERE email = ? LIMIT 1').bind(email).first()) return fail('Ya existe una cuenta con ese correo.');
+    const photo = decodeImage(p.photo_data); const docPhoto = decodeImage(p.document_photo_data);
+    const r = await DB.prepare('INSERT INTO drivers (name, email, password_hash, document_id, phone, phone_normalized, vehicle_type, vehicle_brand, vehicle_model, vehicle_color, vehicle_plate, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)')
+      .bind(mbSub(name, 160), email, await hashPassword(password), mbSub(documentId, 40), mbSub(phone, 40), pn, vehicleType, mbSub(String(p.vehicle_brand ?? '').trim(), 80), mbSub(String(p.vehicle_model ?? '').trim(), 80), mbSub(String(p.vehicle_color ?? '').trim(), 60), plate, nowSql()).run();
+    const driverId = r.meta.last_row_id;
+    try { if (photo) await storePhoto(DB, driverId, photo, 'photo'); if (docPhoto) await storePhoto(DB, driverId, docPhoto, 'document'); } catch (e) { console.error('foto de repartidor', e && e.message); }
+    return ok({ pending: true, message: 'Registro recibido. El equipo de TORO GALLO revisará tus datos y activará tu cuenta.' });
+  }
+  if (action === 'driver/login') {
+    if (method !== 'POST') return fail('Método no permitido.', 405);
+    const body = await jsonBody(request); const email = String(body.emai

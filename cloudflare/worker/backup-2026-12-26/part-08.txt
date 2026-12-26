@@ -1,0 +1,148 @@
+re('SELECT product_id FROM product_favorites WHERE customer_id = ? ORDER BY created_at DESC').bind(c.id).all();
+    return ok({ favorites: results.map(r => +r.product_id) });
+  }
+  if (action === 'favorites/toggle' && method === 'POST') {
+    const b = await jsonBody(request); const phone = String(b.phone ?? '').trim(); const pid = safeInt(b.product_id ?? 0, 0);
+    if (phone === '') return fail('Indica tu teléfono.'); if (pid <= 0) return fail('Producto inválido.');
+    const c = await customerByPhone(DB, phone); if (!c) return fail('Cliente no encontrado.');
+    if (!(await DB.prepare('SELECT 1 AS x FROM products WHERE id = ?').bind(pid).first())) return fail('Producto inválido.');
+    const ex = await DB.prepare('SELECT id FROM product_favorites WHERE customer_id = ? AND product_id = ?').bind(c.id, pid).first();
+    if (ex) { await DB.prepare('DELETE FROM product_favorites WHERE customer_id = ? AND product_id = ?').bind(c.id, pid).run(); return ok({ favorited: false }); }
+    await DB.prepare('INSERT INTO product_favorites (customer_id, product_id, created_at) VALUES (?, ?, ?)').bind(c.id, pid, nowSql()).run();
+    return ok({ favorited: true });
+  }
+  if (action === 'reviews/product' && method === 'GET') {
+    const pid = safeInt(q.get('product_id') ?? 0, 0); if (pid <= 0) return fail('Producto inválido.');
+    const [rR, sR] = await DB.batch([
+      DB.prepare('SELECT r.id, r.rating, r.comment, r.created_at, c.name AS customer_name FROM product_reviews r JOIN customers c ON c.id = r.customer_id WHERE r.product_id = ? ORDER BY r.created_at DESC').bind(pid),
+      DB.prepare('SELECT AVG(rating) AS avg, COUNT(*) AS cnt FROM product_reviews WHERE product_id = ?').bind(pid),
+    ]);
+    const reviews = rR.results.map(r => { const n = String(r.customer_name || ''); return { ...r, rating: +r.rating, customer_name: n ? Array.from(n)[0] + '•'.repeat(Math.max(0, Array.from(n).length - 1)) : 'Cliente' }; });
+    return ok({ reviews, stats: { avg: Math.round(Number(sR.results[0].avg || 0) * 10) / 10, count: +sR.results[0].cnt } });
+  }
+  if (action === 'reviews/product' && method === 'POST') {
+    const b = await jsonBody(request); const phone = String(b.phone ?? '').trim(); const pid = safeInt(b.product_id ?? 0, 0); const rating = safeInt(b.rating ?? 5, 0);
+    if (phone === '') return fail('Indica tu teléfono.'); if (pid <= 0) return fail('Producto inválido.'); if (rating < 1 || rating > 5) return fail('La calificación debe estar entre 1 y 5 estrellas.');
+    const c = await customerByPhone(DB, phone); if (!c) return fail('Cliente no encontrado.');
+    if (!(await DB.prepare('SELECT 1 AS x FROM products WHERE id = ?').bind(pid).first())) return fail('Producto inválido.');
+    await DB.prepare('INSERT INTO product_reviews (product_id, customer_id, order_id, rating, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(pid, c.id, b.order_id ? safeInt(b.order_id, 0) || null : null, rating, mbSub(String(b.comment ?? '').trim(), 1000), nowSql()).run();
+    return ok({ ok: true });
+  }
+  if (action === 'reviews/order' && method === 'GET') {
+    const oid = safeInt(q.get('order_id') ?? 0, 0); if (oid <= 0) return fail('Pedido inválido.');
+    const r = await DB.prepare('SELECT r.*, c.name AS customer_name FROM order_reviews r JOIN customers c ON c.id = r.customer_id WHERE r.order_id = ?').bind(oid).first();
+    return ok({ review: r ? { ...r, rating_food: +r.rating_food, rating_service: +r.rating_service, rating_delivery: +r.rating_delivery } : null });
+  }
+  if (action === 'reviews/order' && method === 'POST') {
+    const b = await jsonBody(request); const phone = String(b.phone ?? '').trim(); const oid = safeInt(b.order_id ?? 0, 0);
+    const f = safeInt(b.rating_food ?? 5, 0); const sv = safeInt(b.rating_service ?? 5, 0); const dl = safeInt(b.rating_delivery ?? 5, 0);
+    if (phone === '') return fail('Indica tu teléfono.'); if (oid <= 0) return fail('Pedido inválido.');
+    if ([f, sv, dl].some(n => n < 1 || n > 5)) return fail('Todas las calificaciones deben estar entre 1 y 5 estrellas.');
+    const c = await customerByPhone(DB, phone); if (!c) return fail('Cliente no encontrado.');
+    if (!(await DB.prepare('SELECT id FROM orders WHERE id = ? AND customer_phone_normalized = ?').bind(oid, c.phone_normalized).first())) return fail('No puedes reseñar este pedido.');
+    await DB.prepare(`INSERT INTO order_reviews (order_id, customer_id, rating_food, rating_service, rating_delivery, comment, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(order_id) DO UPDATE SET rating_food = excluded.rating_food, rating_service = excluded.rating_service, rating_delivery = excluded.rating_delivery, comment = excluded.comment, created_at = excluded.created_at`)
+      .bind(oid, c.id, f, sv, dl, mbSub(String(b.comment ?? '').trim(), 1000), nowSql()).run();
+    return ok({ ok: true });
+  }
+  return null;
+}
+
+// =====================================================================
+// Panel administrador: Resumen, Pedidos, Menú, Inventario y Clientes
+// =====================================================================
+async function dashboard(DB) {
+  const t = today(); const y = daysAgoSql(1).slice(0, 10); const wk = daysAgoSql(7); const mo = daysAgoSql(30);
+  const [todayR, weekR, yR, ppR, poR, cR, lsR, lscR, tpR, scR] = await DB.batch([
+    DB.prepare("SELECT COUNT(*) AS orders_count, COALESCE(SUM(total_usd),0) AS sales_usd, COALESCE(AVG(total_usd),0) AS avg_ticket, COALESCE(SUM(CASE WHEN payment_status = 'verified' THEN total_usd ELSE 0 END),0) AS verified_usd FROM orders WHERE substr(created_at,1,10) = ? AND status <> 'cancelled'").bind(t),
+    DB.prepare("SELECT COUNT(*) AS orders_count, COALESCE(SUM(total_usd),0) AS sales_usd FROM orders WHERE created_at >= ? AND status <> 'cancelled'").bind(wk),
+    DB.prepare("SELECT COALESCE(SUM(total_usd),0) AS sales_usd FROM orders WHERE substr(created_at,1,10) = ? AND status <> 'cancelled'").bind(y),
+    DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE payment_status IN ('pending','under_review','partial') AND status <> 'cancelled'"),
+    DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE status IN ('pending_confirmation','confirmed','preparing','ready','on_the_way')"),
+    DB.prepare('SELECT COUNT(*) AS n FROM customers'),
+    DB.prepare('SELECT id, name, unit, stock, min_stock FROM inventory_items WHERE active = 1 AND stock <= min_stock ORDER BY stock ASC LIMIT 10'),
+    DB.prepare('SELECT COUNT(*) AS n FROM inventory_items WHERE active = 1 AND stock <= min_stock'),
+    DB.prepare("SELECT oi.product_name, SUM(oi.quantity) AS qty, SUM(oi.line_total) AS revenue FROM order_items oi INNER JOIN orders o ON o.id = oi.order_id WHERE o.created_at >= ? AND o.status <> 'cancelled' GROUP BY oi.product_name ORDER BY qty DESC LIMIT 6").bind(mo),
+    DB.prepare('SELECT status, COUNT(*) AS total FROM orders GROUP BY status'),
+  ]);
+  const rate = rateOf(await settingsMap(DB));
+  const td = todayR.results[0]; const wkR = weekR.results[0];
+  const recent = (await adminOrderList(DB, {})).slice(0, 6);
+  return {
+    today: { orders_count: +td.orders_count, sales_usd: Number(td.sales_usd), sales_bs: money(Number(td.sales_usd) * rate), avg_ticket: Number(td.avg_ticket), verified_usd: Number(td.verified_usd), verified_bs: money(Number(td.verified_usd) * rate), yesterday_usd: Number(yR.results[0].sales_usd) },
+    week: { orders_count: +wkR.orders_count, sales_usd: Number(wkR.sales_usd), sales_bs: money(Number(wkR.sales_usd) * rate) },
+    pending_payments: +ppR.results[0].n, pending_orders: +poR.results[0].n, customers: +cR.results[0].n, low_stock_count: +lscR.results[0].n,
+    low_stock: lsR.results.map(r => ({ ...r, stock: Number(r.stock), min_stock: Number(r.min_stock) })),
+    top_products: tpR.results.map(r => ({ ...r, qty: +r.qty, revenue: Number(r.revenue) })),
+    status_counts: scR.results.map(r => ({ status: r.status, total: +r.total })), recent_orders: recent, exchange_rate: rate,
+  };
+}
+async function adminOrderList(DB, f) {
+  const where = []; const params = [];
+  const status = String(f.status ?? '');
+  if (status !== '' && Object.keys(ORDER_STATUS).includes(status)) { where.push('o.status = ?'); params.push(status); }
+  const ps = String(f.payment_status ?? '');
+  if (['pending', 'under_review', 'verified', 'rejected', 'partial'].includes(ps)) { where.push('o.payment_status = ?'); params.push(ps); }
+  const search = String(f.q ?? '').trim();
+  if (search !== '') { where.push('(o.code LIKE ? OR o.customer_name LIKE ? OR o.customer_phone LIKE ?)'); const like = `%${search}%`; params.push(like, like, like); }
+  const sql = `SELECT o.*, (SELECT COALESCE(SUM(quantity),0) FROM order_items WHERE order_id = o.id) AS items_count, d.name AS driver_name FROM orders o LEFT JOIN drivers d ON d.id = o.driver_id${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY o.created_at DESC, o.id DESC LIMIT 100`;
+  const { results } = await DB.prepare(sql).bind(...params).all();
+  return results.map(o => ({ ...o, id: +o.id, items_count: +o.items_count, total_usd: Number(o.total_usd), total_bs: Number(o.total_bs), status_label: ORDER_STATUS[o.status] || o.status,
+    payment_status_label: PAYMENT_STATUS[o.payment_status] || o.payment_status, type_label: ORDER_TYPES[o.order_type] || o.order_type,
+    delivery_status: o.delivery_status || 'unassigned', delivery_status_label: stageLabel(o.delivery_status || 'unassigned') }));
+}
+async function recipeFor(DB, productId, variantId, cache) {
+  const k = `${productId}:${variantId}`; if (cache.has(k)) return cache.get(k);
+  const { results } = await DB.prepare('SELECT inventory_item_id, quantity, variant_id FROM product_ingredients WHERE product_id = ? AND (variant_id = ? OR variant_id IS NULL)').bind(productId, variantId).all();
+  const vr = results.filter(r => r.variant_id !== null); const sel = vr.length ? vr : results.filter(r => r.variant_id === null);
+  cache.set(k, sel); return sel;
+}
+const moveStmts = (DB, itemId, delta, type, note, orderId, adminId, ts) => [
+  DB.prepare('UPDATE inventory_items SET stock = stock + ?, updated_at = ? WHERE id = ?').bind(delta, ts, itemId),
+  DB.prepare('INSERT INTO inventory_movements (inventory_item_id, movement_type, quantity, balance_after, note, order_id, admin_user_id, created_at) VALUES (?, ?, ?, (SELECT stock FROM inventory_items WHERE id = ?), ?, ?, ?, ?)')
+    .bind(itemId, type, delta, itemId, note, orderId, adminId, ts),
+];
+async function deductStatements(DB, order, adminId, ts) {
+  if (+order.inventory_deducted === 1) return [];
+  const { results: items } = await DB.prepare('SELECT id, product_id, variant_id, quantity FROM order_items WHERE order_id = ? AND product_id IS NOT NULL').bind(order.id).all();
+  const cache = new Map(); const stmts = [];
+  for (const item of items) for (const r of await recipeFor(DB, item.product_id, item.variant_id, cache)) {
+    const qty = Number(r.quantity) * +item.quantity; if (qty > 0) stmts.push(...moveStmts(DB, +r.inventory_item_id, -qty, 'sale', `Venta pedido #${order.id}`, order.id, adminId, ts));
+  }
+  stmts.push(DB.prepare('UPDATE orders SET inventory_deducted = 1 WHERE id = ?').bind(order.id));
+  return stmts;
+}
+async function restoreStatements(DB, order, adminId, ts) {
+  if (+order.inventory_deducted === 0) return [];
+  const { results } = await DB.prepare("SELECT inventory_item_id, SUM(quantity) AS total FROM inventory_movements WHERE order_id = ? AND movement_type = 'sale' GROUP BY inventory_item_id").bind(order.id).all();
+  const stmts = [];
+  for (const m of results) { const qty = Math.abs(Number(m.total)); if (qty > 0) stmts.push(...moveStmts(DB, +m.inventory_item_id, qty, 'sale_return', `Reversión pedido #${order.id}`, order.id, adminId, ts)); }
+  stmts.push(DB.prepare('UPDATE orders SET inventory_deducted = 0 WHERE id = ?').bind(order.id));
+  return stmts;
+}
+async function updateOrderStatus(DB, orderId, newStatus, admin, note = '') {
+  if (!Object.keys(ORDER_STATUS).includes(newStatus)) throw new ApiError('Estado inválido.');
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new ApiError('Pedido no encontrado.', 404);
+  const cur = order.status;
+  if (cur !== newStatus && !(TRANSITIONS[cur] || []).includes(newStatus)) throw new ApiError(`No se puede pasar de "${ORDER_STATUS[cur] || cur}" a "${ORDER_STATUS[newStatus]}".`);
+  const ts = nowSql(); const stmts = [];
+  if (newStatus === 'confirmed') stmts.push(...await deductStatements(DB, order, admin.id, ts));
+  if (newStatus === 'cancelled' && +order.inventory_deducted === 1) stmts.push(...await restoreStatements(DB, order, admin.id, ts));
+  stmts.push(DB.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').bind(newStatus, ts, orderId));
+  stmts.push(DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(orderId, newStatus, mbSub(String(note).trim() || (newStatus === 'confirmed' ? `Pedido aprobado por ${admin.name}: hay disponibilidad. Ya puedes realizar el pago.` : `Estado actualizado a ${ORDER_STATUS[newStatus]}.`), 300), admin.name, ts));
+  if (newStatus === 'delivered') stmts.push(...await awardLoyalty(DB, order, admin.name));
+  await DB.batch(stmts);
+  return getOrderById(DB, orderId);
+}
+async function updatePaymentStatus(DB, orderId, action, admin, note = '') {
+  if (!['verify', 'reject'].includes(action)) throw new ApiError('Acción de pago inválida.');
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new ApiError('Pedido no encontrado.', 404);
+  const st = action === 'verify' ? 'verified' : 'rejected'; const ts = nowSql();
+  let message = action === 'verify' ? `Pago verificado por ${admin.name}.` : `Pago rechazado por ${admin.name}.`;
+  if (String(note).trim()) message += ` ${String(note).trim()}`;
+  await DB.batch([
+    DB.prepare('UPDATE payments SET status = ?, verified_by = ?, verified_at = ?, note = ?

@@ -1,0 +1,175 @@
+ id };
+}
+async function recordInventoryMovement(DB, itemId, type, quantity, note, adminId) {
+  if (!['waste', 'restock', 'adjustment'].includes(type)) throw new ApiError('Tipo de movimiento inválido.');
+  const item = await DB.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(itemId).first();
+  if (!item) throw new ApiError('Insumo no encontrado.');
+  let delta; let label;
+  if (type === 'adjustment') { delta = quantity - Number(item.stock); label = 'Ajuste de inventario'; }
+  else if (type === 'waste') { if (quantity <= 0) throw new ApiError('Indica una cantidad de merma mayor a cero.'); delta = -Math.abs(quantity); label = 'Merma'; }
+  else { if (quantity <= 0) throw new ApiError('Indica una cantidad mayor a cero.'); delta = Math.abs(quantity); label = 'Reposición'; }
+  if (delta === 0) return { stock: Number(item.stock) };
+  await DB.batch(moveStmts(DB, itemId, delta, type, String(note || label).trim(), null, adminId, nowSql()));
+  return { stock: Number((await DB.prepare('SELECT stock FROM inventory_items WHERE id = ?').bind(itemId).first()).stock) };
+}
+
+// =====================================================================
+// Enrutador de /api/index.php?action=admin/...
+// =====================================================================
+async function handleAdmin(action, request, env) {
+  const DB = env.DB; const method = request.method;
+  if (action === 'admin/login') return method === 'POST' ? adminLogin(request, env) : fail('Método no permitido.', 405);
+  if (action === 'admin/logout') return json({ ok: true, data: { logged_out: true } }, 200, { 'Set-Cookie': CLEAR_COOKIE });
+  const sess = await readSession(request, DB);
+  const user = await currentUser(DB, sess);
+  if (!user) return fail('Debes iniciar sesión.', 401);
+  if (action === 'admin/session') return ok({ user, csrf: sess.c });
+  if (method === 'POST' && !safeEq(request.headers.get('X-CSRF-Token') || '', sess.c)) return fail('Token de seguridad inválido. Recarga la página.', 419);
+  const need = PERMISSION_FOR_ACTION[action];
+  if (need && !user.permissions.includes(need)) return fail('No tienes permisos para realizar esta acción.', 403);
+
+  if (action === 'admin/users') return ok(await listUsers(DB));
+  if (action === 'admin/user/save' && method === 'POST') return saveUser(DB, await jsonBody(request), user);
+  if (action === 'admin/user/delete' && method === 'POST') return deleteUser(DB, safeInt((await jsonBody(request)).id ?? 0), user);
+  if (action === 'admin/rate/refresh' && method === 'POST') { const r = await refreshExchangeRate(DB, true); if (!r.ok) return fail(`No se pudo consultar la tasa del BCV: ${r.error}`, 502); return ok(r); }
+  if (action === 'admin/settings') return ok(await adminSettings(DB));
+  if (action === 'admin/settings/save' && method === 'POST') return saveSettings(DB, await jsonBody(request));
+  if (action === 'admin/password' && method === 'POST') {
+    const body = await jsonBody(request); const next = String(body.new_password ?? '');
+    if (next.length < 8) return fail('La nueva contraseña debe tener al menos 8 caracteres.');
+    const row = await DB.prepare('SELECT password_hash FROM admin_users WHERE id = ?').bind(user.id).first();
+    if (!(await verifyPassword(String(body.current_password ?? ''), row && row.password_hash))) return fail('La contraseña actual no es correcta.');
+    await DB.prepare('UPDATE admin_users SET password_hash = ? WHERE id = ?').bind(await hashPassword(next), user.id).run();
+    return ok({ updated: true });
+  }
+  if (action === 'admin/drivers') return ok(await listDrivers(DB));
+  if (action === 'admin/driver') { const d = await getDriver(DB, safeInt(new URL(request.url).searchParams.get('id') ?? 0)); return d ? ok(d) : fail('Repartidor no encontrado.', 404); }
+  if (action === 'admin/driver/save' && method === 'POST') return ok(await saveDriver(DB, await jsonBody(request)));
+  if (action === 'admin/driver/delete' && method === 'POST') { await deleteDriver(DB, safeInt((await jsonBody(request)).id ?? 0)); return ok({ deleted: true }); }
+  if (action === 'admin/order/assign' && method === 'POST') { const b = await jsonBody(request); return ok(await assignDriver(DB, safeInt(b.order_id ?? 0), safeInt(b.driver_id ?? 0), user, String(b.note ?? ''))); }
+  if (action === 'admin/order' && method === 'GET') return ok(await getOrderById(DB, safeInt(new URL(request.url).searchParams.get('id') ?? 0)));
+  const qs = new URL(request.url).searchParams;
+  if (action === 'admin/dashboard') return ok(await dashboard(DB));
+  if (action === 'admin/orders') return ok(await adminOrderList(DB, Object.fromEntries(qs)));
+  if (action === 'admin/order/status' && method === 'POST') { const b = await jsonBody(request); return ok(await updateOrderStatus(DB, safeInt(b.order_id ?? 0, 0), String(b.status ?? ''), user, String(b.note ?? ''))); }
+  if (action === 'admin/order/payment' && method === 'POST') { const b = await jsonBody(request); return ok(await updatePaymentStatus(DB, safeInt(b.order_id ?? 0, 0), String(b.action ?? 'verify'), user, String(b.note ?? ''))); }
+  if (action === 'admin/order/whatsapp') { const full = await getOrderById(DB, safeInt(qs.get('id') ?? 0, 0)); const st = await settingsMap(DB); return ok({ url: whatsappUrl(full, st), message: whatsappComanda(full, st) }); }
+  if (action === 'admin/menu') return ok(await adminMenu(DB));
+  if (action === 'admin/product/save' && method === 'POST') return ok(await saveProduct(DB, await jsonBody(request)));
+  if (action === 'admin/product/delete' && method === 'POST') { await DB.prepare('DELETE FROM products WHERE id = ?').bind(safeInt((await jsonBody(request)).id ?? 0, 0)).run(); return ok({ deleted: true }); }
+  if (action === 'admin/category/save' && method === 'POST') return ok(await saveCategory(DB, await jsonBody(request)));
+  if (action === 'admin/category/delete' && method === 'POST') { await deleteCategory(DB, safeInt((await jsonBody(request)).id ?? 0, 0)); return ok({ deleted: true }); }
+  if (action === 'admin/inventory') return ok(await inventoryPayload(DB));
+  if (action === 'admin/inventory/save' && method === 'POST') return ok(await saveInventoryItem(DB, await jsonBody(request)));
+  if (action === 'admin/inventory/movement' && method === 'POST') { const b = await jsonBody(request); return ok(await recordInventoryMovement(DB, safeInt(b.inventory_item_id ?? 0, 0), String(b.movement_type ?? ''), safeFloat(b.quantity), String(b.note ?? ''), user.id)); }
+  if (action === 'admin/customers') return ok(await adminCustomers(DB, String(qs.get('q') ?? '')));
+  return fail('Acción administrativa no encontrada.', 404);
+}
+
+// ---- API ----
+async function handleApi(request, env) {
+  const url = new URL(request.url);
+  const action = (url.searchParams.get('action') || '').trim();
+  if (!action) return fail('Indica una acción de la API.', 400);
+  try {
+    if (action.startsWith('admin/')) return await handleAdmin(action, request, env);
+    if (action.startsWith('driver/')) return await handleDriver(action, request, env);
+    { const r = await handlePublic(action, request, env); if (r) return r; }
+    if (action === 'health') return ok({ version: VERSION, time: localNow().iso, platform: 'cloudflare-workers+d1' });
+    if (action === 'bootstrap') {
+      if (request.method !== 'GET') return fail('Método no permitido.', 405);
+      return ok(await bootstrap(env.DB));
+    }
+  } catch (e) {
+    if (e instanceof ApiError) return fail(e.message, e.status);
+    console.error('API error', e && e.message);
+    return fail('Ocurrió un error inesperado. Intenta nuevamente.', 500);
+  }
+  return fail('Acción no encontrada.', 404);
+}
+
+// ---- sitio estático ----
+const HTML_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; frame-src https://www.google.com https://maps.google.com; object-src 'none'; base-uri 'self'; form-action 'self'",
+};
+async function serveStatic(request, url) {
+  let path = decodeURIComponent(url.pathname);
+  if (path.endsWith('/')) path += 'index.html';
+  if (path.includes('..') || /\/\./.test(path)) return new Response('No encontrado', { status: 404 });
+  const ext = (path.split('.').pop() || '').toLowerCase();
+  if (!MIME[ext]) return new Response('No encontrado', { status: 404 });
+  const hasCache = typeof caches !== 'undefined' && caches.default;
+  const staleKey = new Request(`https://stale.torogallo.internal${path}`);
+  let upstream = null;
+  try { upstream = await fetch(`${STATIC_BASE}${path}?cb=${VERSION}`, { cf: { cacheTtl: (ext === 'html' || path === '/sw.js') ? 60 : 900, cacheEverything: true }, signal: AbortSignal.timeout(10000) }); } catch (_) { upstream = null; }
+  if (upstream && upstream.ok) {
+    if (hasCache) { try { await caches.default.put(staleKey, new Response(upstream.clone().body, { headers: { 'Cache-Control': 'public, max-age=2592000' } })); } catch (_) {} }
+  } else if (upstream && upstream.status === 404) {
+    return new Response('No encontrado', { status: 404 });
+  } else {
+    const stale = hasCache ? await caches.default.match(staleKey).catch(() => null) : null;
+    if (!stale) return new Response('Servicio temporalmente no disponible. Intenta de nuevo en un momento.', { status: 503, headers: { 'Retry-After': '30', 'Content-Type': 'text/plain; charset=utf-8' } });
+    upstream = stale;
+  }
+  const headers = new Headers({ 'Content-Type': MIME[ext], 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN' });
+  headers.set('Cache-Control', path === '/sw.js' ? 'no-cache' : ext === 'html' ? 'public, max-age=300' : 'public, max-age=86400');
+  if (ext === 'html') for (const [k, v] of Object.entries(HTML_HEADERS)) headers.set(k, v);
+  if (path.startsWith('/admin/') || path.startsWith('/transporte/')) { headers.set('X-Robots-Tag', 'noindex, nofollow'); headers.set('Cache-Control', 'no-store'); }
+  return new Response(request.method === 'HEAD' ? null : upstream.body, { status: 200, headers });
+}
+
+// =====================================================================
+// Tasa BCV automática (Bs por USD)
+// =====================================================================
+const RATE_TTL_MS = 3 * 3600 * 1000;
+const RATE_MAX_JUMP = 0.4;
+async function fetchBcvRate() {
+  const errors = [];
+  try {
+    const r = await fetch('https://ve.dolarapi.com/v1/dolares/oficial', { headers: { Accept: 'application/json', 'User-Agent': 'torogallo-worker' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json(); const rate = Number(j.promedio ?? j.venta);
+    if (!(rate > 0)) throw new Error('respuesta sin valor');
+    return { rate, date: String(j.fechaActualizacion || '').slice(0, 10), source: 'BCV oficial (dolarapi.com)' };
+  } catch (e) { errors.push(`dolarapi: ${e.message}`); }
+  try {
+    const r = await fetch('https://www.bcv.org.ve/', { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const t = await r.text(); const i = t.indexOf('id="dolar"');
+    const m = i >= 0 ? /<strong[^>]*>\s*([\d.,]+)\s*<\/strong>/.exec(t.slice(i, i + 1500)) : null;
+    const rate = m ? Number(m[1].replace(/\./g, '').replace(',', '.')) : 0;
+    if (!(rate > 0)) throw new Error('no se encontró el valor');
+    const d = /Fecha Valor[\s\S]{0,300}?content="(\d{4}-\d{2}-\d{2})/.exec(t);
+    return { rate, date: d ? d[1] : '', source: 'BCV oficial (bcv.org.ve)' };
+  } catch (e) { errors.push(`bcv.org.ve: ${e.message}`); }
+  throw new Error(errors.join(' | '));
+}
+const upsertSetting = (DB, k, v) => DB.prepare('INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value').bind(k, String(v));
+async function refreshExchangeRate(DB, force = false) {
+  const s = await settingsMap(DB);
+  if (!force && s.exchange_rate_auto === '0') return { ok: true, skipped: 'manual' };
+  const ts = nowSql();
+  let got;
+  try { got = await fetchBcvRate(); } catch (e) {
+    await DB.batch([upsertSetting(DB, 'exchange_rate_checked_at', ts), upsertSetting(DB, 'exchange_rate_error', mbSub(e.message, 300))]);
+    return { ok: false, error: e.message };
+  }
+  const prev = Number(s.exchange_rate) > 0 ? Number(s.exchange_rate) : 0;
+  if (s.exchange_rate_source && prev > 0 && Math.abs(got.rate - prev) / prev > RATE_MAX_JUMP) {
+    const msg = `Variación sospechosa (${prev.toFixed(2)} → ${got.rate.toFixed(2)}). Se conserva la tasa anterior.`;
+    await DB.batch([upsertSetting(DB, 'exchange_rate_checked_at', ts), upsertSetting(DB, 'exchange_rate_error', msg)]);
+    return { ok: false, error: msg };
+  }
+  const value = got.rate.toFixed(4);
+  const changed = value !== (prev > 0 ? prev.toFixed(4) : '') || got.date !== (s.exchange_rate_date || '') || !s.exchange_rate_source;
+  const stmts = [upsertSetting(DB, 'exchange_rate_checked_at', ts), upsertSetting(DB, 'exchange_rate_error', '')];
+  if (!('exchange_rate_auto' in s)) stmts.push(upsertSetting(DB, 'exchange_rate_auto', '1'));
+  if (changed) stmts.push(upsertSetting(DB, 'exchange_rate', value), upsertSetting(DB, 'exchange_rate_updated_at', ts), upsertSetting(DB, 'exchange_rate_source', got.source), upsertSetting(DB, 'exchange_rate_date', got.date));
+  await DB.batch(stmts);
+  return { ok: true, rate: Number(value), previous: prev, changed, date: got.date, source: got.source, checked_at: ts };
+}
+async function lazyRefreshRate(DB) {
+  try {
+    const row = await DB.prepare("SELECT (SELECT setting_value FROM settings WHERE setting_key = 'exchange_rate_auto') AS auto, (SELECT setting_value FROM settings WHERE setting_key = 'exchange_rate_checked_at') AS checked").first();
+    if (row && row.auto === '0') return;
+    const last = row && row.check
