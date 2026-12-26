@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.2.5-delivery-map-only';
+const VERSION = '1.2.6-map-address-only';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -629,7 +629,7 @@ async function listDrivers(DB) {
     DB.prepare(`SELECT d.*, (SELECT COUNT(*) FROM orders o WHERE o.driver_id = d.id AND o.status NOT IN ('delivered','cancelled')) AS active_orders,
       (SELECT COUNT(*) FROM orders o WHERE o.driver_id = d.id AND o.delivery_status = 'confirmed' AND substr(o.updated_at, 1, 10) = ?) AS delivered_today
       FROM drivers d ORDER BY d.active DESC, (d.availability = 'available') DESC, d.name`).bind(today()),
-    DB.prepare(`SELECT o.id, o.code, o.status, o.delivery_status, o.customer_name, o.customer_phone, o.delivery_address, o.delivery_zone_name, o.total_usd, o.driver_id, o.created_at, d.name AS driver_name
+    DB.prepare(`SELECT o.id, o.code, o.status, o.delivery_status, o.customer_name, o.customer_phone, o.delivery_address, o.total_usd, o.driver_id, o.created_at, d.name AS driver_name
       FROM orders o LEFT JOIN drivers d ON d.id = o.driver_id WHERE o.order_type = 'delivery' AND o.status NOT IN ('delivered','cancelled') ORDER BY o.created_at DESC LIMIT 60`),
     DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE delivery_status IN ('at_restaurant','on_route')"),
   ]);
@@ -802,7 +802,7 @@ function whatsappComanda(order, s) {
   if (order.customer_cedula) L.push(`Cédula: ${order.customer_cedula}`);
   L.push('');
   if (order.order_type === 'delivery') {
-    L.push('*Delivery*', `Zona: ${order.delivery_zone_name || ''}`, `Dirección: ${order.delivery_address || ''}`);
+    L.push('*Delivery*', `Dirección: ${order.delivery_address || ''}`);
     if (order.delivery_reference) L.push(`Referencia: ${order.delivery_reference}`);
   } else if (order.order_type === 'pickup') {
     L.push(`*Retiro Express* · ${order.requested_time || 'Lo antes posible'}`, 'Vía de servicio, frente al elevado de Yaritagua.');
@@ -845,25 +845,18 @@ const haversineKm = (lat1, lng1, lat2, lng2) => {
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 };
-async function resolveZone(DB, lat, lng) {
-  const { results: settingRows } = await DB.prepare("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('map_lat', 'map_lng')").all();
-  const origin = Object.fromEntries(settingRows.map(r => [r.setting_key, Number(r.setting_value)]));
+async function resolveDeliveryPoint(DB, lat, lng) {
+  const { results } = await DB.prepare("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('map_lat', 'map_lng')").all();
+  const origin = Object.fromEntries(results.map(r => [r.setting_key, Number(r.setting_value)]));
   const originLat = origin.map_lat; const originLng = origin.map_lng;
-  const validOrigin = Number.isFinite(originLat) && Number.isFinite(originLng);
-  const { results } = await DB.prepare('SELECT id, name, fee, eta_min, eta_max, center_lat, center_lng, radius_km FROM delivery_zones WHERE active = 1 AND center_lat IS NOT NULL AND center_lng IS NOT NULL AND radius_km > 0').all();
-  const distanceKm = validOrigin ? haversineKm(originLat, originLng, lat, lng) : null;
-  const calculatedFee = distanceKm === null ? null : Math.round((distanceKm / 1.75) * 100) / 100;
-  let nearest = null; let covered = null;
-  for (const z of results) {
-    const d = haversineKm(lat, lng, Number(z.center_lat), Number(z.center_lng));
-    const zone = { ...z, id: +z.id, fee: calculatedFee === null ? Number(z.fee) : calculatedFee, eta_min: +z.eta_min, eta_max: +z.eta_max, distance_km: distanceKm === null ? Math.round(d * 100) / 100 : Math.round(distanceKm * 100) / 100 };
-    if (!nearest || d < nearest._d) nearest = { ...zone, _d: d };
-    if (d <= Number(z.radius_km) && (!covered || d < covered._d)) covered = { ...zone, _d: d };
+  if (!Number.isFinite(originLat) || !Number.isFinite(originLng)) {
+    throw new ApiError('No está configurada la ubicación del restaurante para calcular el delivery.', 503);
   }
-  const strip = z => { if (!z) return null; const { _d, ...rest } = z; return rest; };
-  if (covered) return { zone: strip(covered), in_coverage: true, distance_km: distanceKm === null ? covered.distance_km : Math.round(distanceKm * 100) / 100 };
-  return { zone: strip(nearest), in_coverage: false, distance_km: distanceKm === null ? (nearest ? nearest.distance_km : null) : Math.round(distanceKm * 100) / 100 };
+  const distanceKm = haversineKm(originLat, originLng, Number(lat), Number(lng));
+  const deliveryFee = Math.round((distanceKm / 1.75) * 100) / 100;
+  return { distance_km: Math.round(distanceKm * 100) / 100, delivery_fee: deliveryFee };
 }
+
 async function geoCacheGet(DB, key) {
   const r = await DB.prepare('SELECT value, expires FROM geo_cache WHERE key = ?').bind(key).first();
   if (!r || +r.expires < Math.floor(Date.now() / 1000)) return null;
@@ -1072,10 +1065,8 @@ async function createOrder(DB, request, payload) {
     const la = payload.delivery_lat ?? null; const lo = payload.delivery_lng ?? null;
     if (!validCoords(la, lo)) throw new ApiError('Selecciona tu ubicación exacta en el mapa para calcular el delivery.');
     dLat = Math.round(Number(la) * 1e7) / 1e7; dLng = Math.round(Number(lo) * 1e7) / 1e7;
-    const r = await resolveZone(DB, dLat, dLng);
-    if (!r.in_coverage || !r.zone) throw new ApiError('La ubicación seleccionada está fuera de nuestra cobertura de delivery. Coordina por WhatsApp para consultar disponibilidad.');
-    zoneId = +r.zone.id; zoneName = r.zone.name;
-    deliveryFee = money(Number(r.zone.fee));
+    const delivery = await resolveDeliveryPoint(DB, dLat, dLng);
+    deliveryFee = money(delivery.delivery_fee);
     const minOrder = Number(s.delivery_min_order || 0);
     if (minOrder > 0 && subtotal < minOrder) throw new ApiError(`El mínimo de delivery es ${nf(minOrder)}.`);
   } else if (orderType === 'pickup') {
@@ -1209,9 +1200,8 @@ async function handlePublic(action, request, env) {
     const lat = q.get('lat'); const lng = q.get('lng');
     if (!validCoords(lat, lng)) return fail('Coordenadas inválidas.');
     const la = Number(lat); const lo = Number(lng);
-    const address = await geoReverse(DB, la, lo); const r = await resolveZone(DB, la, lo);
-    const zone = r.zone ? { id: +r.zone.id, name: r.zone.name, fee: Number(r.zone.fee), eta_min: +r.zone.eta_min, eta_max: +r.zone.eta_max, distance_km: Number(r.distance_km || 0) } : null;
-    return ok({ lat: Math.round(la * 1e7) / 1e7, lng: Math.round(lo * 1e7) / 1e7, address: address.address || '', label: address.label || '', cached: !!address.cached, zone, in_coverage: !!r.in_coverage, distance_km: r.distance_km ?? null });
+    const address = await geoReverse(DB, la, lo); const delivery = await resolveDeliveryPoint(DB, la, lo);
+    return ok({ lat: Math.round(la * 1e7) / 1e7, lng: Math.round(lo * 1e7) / 1e7, address: address.address || '', label: address.label || '', cached: !!address.cached, delivery_fee: delivery.delivery_fee, distance_km: delivery.distance_km });
   }
   if (action === 'geo/search') return method === 'GET' ? ok({ results: await geoSearch(DB, String(q.get('q') ?? '')) }) : fail('Método no permitido.', 405);
   if (action === 'favorites/list' && method === 'GET') {
