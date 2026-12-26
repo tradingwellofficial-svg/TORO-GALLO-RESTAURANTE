@@ -1447,10 +1447,11 @@
         }
         const methods = enabledPaymentMethods();
         const customer = defaultCustomer();
-        const zone = TG.zones[0];
         return {
             type,
-            zone_id: zone ? Number(zone.id) : null,
+            zone_id: null,
+            delivery_fee: 0,
+            distance_km: null,
             address: '',
             reference: '',
             lat: null,
@@ -1495,8 +1496,9 @@
     function checkoutTotals() {
         const c = TG.checkout;
         const subtotal = Math.round(cartSubtotal() * 100) / 100;
-        const zone = checkoutZone();
-        const fee = c && c.type === 'delivery' && zone ? safeNumber(zone.fee) : 0;
+        const fee = c && c.type === 'delivery' && c.geo_in_coverage === true
+            ? safeNumber(c.delivery_fee)
+            : 0;
         return {
             subtotal,
             fee,
@@ -1598,14 +1600,19 @@
         const c = TG.checkout;
         const zone = checkoutZone();
         const eta = zone ? `${zone.eta_min}-${zone.eta_max} min` : 'por confirmar';
+        const coverage = TG.zones.map(item => esc(item.name)).join(' · ');
         const geoStatus = c.geo_busy
             ? '<div class="geo-chip is-busy" id="checkoutGeoStatus"><span class="geo-spinner"></span><span>Leyendo la dirección de tu ubicación…</span></div>'
             : (c.lat !== null && c.lng !== null)
-                ? `<div class="geo-chip ${c.geo_in_coverage === false ? 'is-warning' : 'is-ok'}" id="checkoutGeoStatus"><span>📍</span><span>${c.geo_in_coverage === false ? 'Fuera del radio exacto de cobertura.' : 'Ubicación confirmada.'}${zone ? ` Zona ${esc(zone.name)} · ${usd(zone.fee)} · ${eta}` : ''}</span></div>`
-                : '<div class="geo-chip" id="checkoutGeoStatus"><span>🗺️</span><span>Usa tu ubicación o toca el mapa. Calculamos la zona y la tarifa por ti.</span></div>';
+                ? `<div class="geo-chip ${c.geo_in_coverage === false ? 'is-warning' : 'is-ok'}" id="checkoutGeoStatus"><span>📍</span><span>${c.geo_in_coverage === false ? 'Esta ubicación está fuera de nuestra cobertura de delivery.' : 'Ubicación confirmada.'}${zone ? ` Área de servicio: ${esc(zone.name)} · ${eta}` : ''}</span></div>`
+                : '<div class="geo-chip" id="checkoutGeoStatus"><span>🗺️</span><span>Selecciona tu dirección en el mapa para calcular el costo exacto del delivery.</span></div>';
+        const feeLabel = c.geo_in_coverage === true
+            ? `Tarifa por distancia · ${safeNumber(c.distance_km).toFixed(2)} km desde TORO GALLO`
+            : c.geo_in_coverage === false ? 'Ubicación fuera del área de servicio' : 'Selecciona tu ubicación en el mapa';
         return `
             <div class="checkout-detail-box">
                 <div class="checkout-info-banner"><span>🛵</span><span>${esc(TG.settings?.delivery_note || 'Delivery en Yaritagua y zonas cercanas.')}</span></div>
+                <div class="field-hint"><strong>Zonas de servicio:</strong> ${coverage || 'Consulta disponibilidad por WhatsApp'}. La zona es solo informativa; el precio se calcula según tu ubicación exacta en el mapa.</div>
                 <div class="checkout-geo-card">
                     <div class="checkout-geo-head">
                         <div>
@@ -1624,15 +1631,9 @@
                     <div class="geo-results" id="checkoutGeoResults" hidden></div>
                     <div class="checkout-map" id="checkoutMap" aria-label="Mapa para fijar tu ubicación de entrega"></div>
                     ${geoStatus}
-                    <p class="field-hint">Arrastra el marcador o toca el mapa. La dirección, la zona y el costo de delivery se actualizan en tiempo real.</p>
+                    <p class="field-hint">Arrastra el marcador o toca el mapa. La dirección y la tarifa se actualizan según el punto exacto seleccionado.</p>
                 </div>
                 <div class="form-grid">
-                    <div class="field span-2">
-                        <label for="checkoutZone">Zona de entrega <span class="req">*</span></label>
-                        <select class="select" id="checkoutZone" data-checkout-zone>
-                            ${TG.zones.map(item => `<option value="${item.id}" ${Number(c.zone_id) === Number(item.id) ? 'selected' : ''}>${esc(item.name)} · ${usd(item.fee)}</option>`).join('')}
-                        </select>
-                    </div>
                     <div class="field span-2">
                         <label for="checkoutAddress">Dirección completa <span class="req">*</span></label>
                         <textarea class="textarea" id="checkoutAddress" data-co-field="address" placeholder="Calle, casa/edificio, sector y punto de referencia…">${esc(c.address)}</textarea>
@@ -1643,8 +1644,8 @@
                     </div>
                 </div>
                 <div class="zone-fee-line">
-                    <span>Tarifa de delivery · ${zone ? esc(zone.name) : 'Selecciona una zona'} · ${eta}</span>
-                    <strong>${zone ? moneyInline(zone.fee) : '—'}</strong>
+                    <span>${feeLabel}</span>
+                    <strong>${c.geo_in_coverage === true ? moneyInline(c.delivery_fee) : '—'}</strong>
                 </div>
             </div>
         `;
@@ -1785,6 +1786,8 @@
             if (data.address) c.address = data.address;
             c.geo_label = data.label || '';
             c.geo_in_coverage = Boolean(data.in_coverage);
+            c.delivery_fee = c.geo_in_coverage && data.zone ? safeNumber(data.zone.fee) : 0;
+            c.distance_km = data.distance_km === null || data.distance_km === undefined ? null : safeNumber(data.distance_km);
             if (data.zone) {
                 c.zone_id = Number(data.zone.id);
             }
@@ -2137,7 +2140,7 @@
                 <h3>Tu pedido</h3>
                 <div class="summary-items">${itemRows}</div>
                 <div class="summary-row"><span>Subtotal</span><strong>${usd(totals.subtotal)}</strong></div>
-                <div class="summary-row"><span>${typeLabel}${c.type === 'delivery' && checkoutZone() ? ` · ${esc(checkoutZone().name)}` : ''}</span><strong>${totals.fee > 0 ? usd(totals.fee) : 'Gratis'}</strong></div>
+                <div class="summary-row"><span>${typeLabel}</span><strong>${c.type === 'delivery' && c.geo_in_coverage === true ? usd(totals.fee) : c.type === 'delivery' ? 'Por calcular' : 'Gratis'}</strong></div>
                 <div class="summary-row total">
                     <span>Total</span>
                     <div class="summary-total">${usd(totals.total)}<small>${bs(toBs(totals.total))}</small></div>
@@ -2226,7 +2229,9 @@
         if (digits(c.phone).length < 10) return 'Escribe un teléfono válido (ej. 0414-0000000).';
         if (c.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) return 'Revisa el correo electrónico.';
         if (c.type === 'delivery') {
-            if (!checkoutZone()) return 'Selecciona una zona de entrega.';
+            if (c.geo_busy) return 'Espera a que termine la lectura de tu ubicación.';
+            if (c.lat === null || c.lng === null) return 'Selecciona tu dirección en el mapa o comparte tu ubicación GPS.';
+            if (c.geo_in_coverage !== true) return 'La ubicación seleccionada está fuera de nuestra cobertura de delivery. Elige otro punto del mapa o coordina por WhatsApp.';
             if (c.address.trim().length < 8) return 'Escribe una dirección de entrega completa.';
         }
         if (c.type === 'dinein' && !c.dinein_table.trim()) return 'Indica el número o nombre de tu mesa.';
@@ -3556,12 +3561,6 @@
     function handleChange(event) {
         const target = event.target;
         if (!(target instanceof Element)) return;
-
-        if (target.matches('[data-checkout-zone]') && TG.checkout) {
-            TG.checkout.zone_id = Number(target.value);
-            renderCheckout();
-            return;
-        }
 
         if (target.matches('[data-co-field]') && TG.checkout) {
             const value = target instanceof HTMLInputElement && target.type === 'checkbox' ? target.checked : target.value;
