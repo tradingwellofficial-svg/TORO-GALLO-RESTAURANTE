@@ -2256,7 +2256,6 @@
                 option_ids: item.option_ids || [],
                 notes: item.notes || ''
             })),
-            delivery_zone_id: c.type === 'delivery' ? c.zone_id : null,
             delivery_address: c.type === 'delivery' ? c.address.trim() : '',
             delivery_reference: c.type === 'delivery' ? c.reference.trim() : '',
             delivery_lat: c.type === 'delivery' && c.lat !== null ? c.lat : null,
