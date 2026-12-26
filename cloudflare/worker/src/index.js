@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.2.2-cf10';
+const VERSION = '1.2.5-delivery-map-only';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -846,17 +846,23 @@ const haversineKm = (lat1, lng1, lat2, lng2) => {
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 };
 async function resolveZone(DB, lat, lng) {
+  const { results: settingRows } = await DB.prepare("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('map_lat', 'map_lng')").all();
+  const origin = Object.fromEntries(settingRows.map(r => [r.setting_key, Number(r.setting_value)]));
+  const originLat = origin.map_lat; const originLng = origin.map_lng;
+  const validOrigin = Number.isFinite(originLat) && Number.isFinite(originLng);
   const { results } = await DB.prepare('SELECT id, name, fee, eta_min, eta_max, center_lat, center_lng, radius_km FROM delivery_zones WHERE active = 1 AND center_lat IS NOT NULL AND center_lng IS NOT NULL AND radius_km > 0').all();
+  const distanceKm = validOrigin ? haversineKm(originLat, originLng, lat, lng) : null;
+  const calculatedFee = distanceKm === null ? null : Math.round((distanceKm / 1.75) * 100) / 100;
   let nearest = null; let covered = null;
   for (const z of results) {
     const d = haversineKm(lat, lng, Number(z.center_lat), Number(z.center_lng));
-    const zone = { ...z, id: +z.id, fee: Number(z.fee), eta_min: +z.eta_min, eta_max: +z.eta_max, distance_km: Math.round(d * 100) / 100 };
+    const zone = { ...z, id: +z.id, fee: calculatedFee === null ? Number(z.fee) : calculatedFee, eta_min: +z.eta_min, eta_max: +z.eta_max, distance_km: distanceKm === null ? Math.round(d * 100) / 100 : Math.round(distanceKm * 100) / 100 };
     if (!nearest || d < nearest._d) nearest = { ...zone, _d: d };
     if (d <= Number(z.radius_km) && (!covered || d < covered._d)) covered = { ...zone, _d: d };
   }
   const strip = z => { if (!z) return null; const { _d, ...rest } = z; return rest; };
-  if (covered) return { zone: strip(covered), in_coverage: true, distance_km: covered.distance_km };
-  return { zone: strip(nearest), in_coverage: false, distance_km: nearest ? nearest.distance_km : null };
+  if (covered) return { zone: strip(covered), in_coverage: true, distance_km: distanceKm === null ? covered.distance_km : Math.round(distanceKm * 100) / 100 };
+  return { zone: strip(nearest), in_coverage: false, distance_km: distanceKm === null ? (nearest ? nearest.distance_km : null) : Math.round(distanceKm * 100) / 100 };
 }
 async function geoCacheGet(DB, key) {
   const r = await DB.prepare('SELECT value, expires FROM geo_cache WHERE key = ?').bind(key).first();
@@ -1061,19 +1067,17 @@ async function createOrder(DB, request, payload) {
   let deliveryFee = 0; let zoneId = null; let zoneName = null; let address = null; let reference = null; let dLat = null; let dLng = null;
   let table = null; let guests = null; let requestedTime = String(payload.requested_time ?? '').trim();
   if (orderType === 'delivery') {
-    const zone = await DB.prepare('SELECT * FROM delivery_zones WHERE id = ? AND active = 1').bind(safeInt(payload.delivery_zone_id ?? 0, 0)).first();
-    if (!zone) throw new ApiError('Selecciona una zona de delivery válida.');
-    zoneId = +zone.id; zoneName = zone.name; deliveryFee = money(Number(zone.fee));
     address = String(payload.delivery_address ?? '').trim(); reference = String(payload.delivery_reference ?? '').trim();
     if (Array.from(address).length < 8) throw new ApiError('Escribe una dirección de entrega más completa.');
     const la = payload.delivery_lat ?? null; const lo = payload.delivery_lng ?? null;
-    if (validCoords(la, lo)) {
-      dLat = Math.round(Number(la) * 1e7) / 1e7; dLng = Math.round(Number(lo) * 1e7) / 1e7;
-      const r = await resolveZone(DB, dLat, dLng);
-      if (r.in_coverage && r.zone) { zoneId = +r.zone.id; zoneName = r.zone.name; deliveryFee = money(Number(r.zone.fee)); }
-    }
+    if (!validCoords(la, lo)) throw new ApiError('Selecciona tu ubicación exacta en el mapa para calcular el delivery.');
+    dLat = Math.round(Number(la) * 1e7) / 1e7; dLng = Math.round(Number(lo) * 1e7) / 1e7;
+    const r = await resolveZone(DB, dLat, dLng);
+    if (!r.in_coverage || !r.zone) throw new ApiError('La ubicación seleccionada está fuera de nuestra cobertura de delivery. Coordina por WhatsApp para consultar disponibilidad.');
+    zoneId = +r.zone.id; zoneName = r.zone.name;
+    deliveryFee = money(Number(r.zone.fee));
     const minOrder = Number(s.delivery_min_order || 0);
-    if (minOrder > 0 && subtotal < minOrder) throw new ApiError(`El mínimo de delivery es $${nf(minOrder)}.`);
+    if (minOrder > 0 && subtotal < minOrder) throw new ApiError(`El mínimo de delivery es ${nf(minOrder)}.`);
   } else if (orderType === 'pickup') {
     requestedTime = mbSub(requestedTime || 'Lo antes posible (15-25 min)', 80);
   } else {
