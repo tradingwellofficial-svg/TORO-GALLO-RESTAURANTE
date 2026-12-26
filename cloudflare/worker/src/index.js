@@ -1138,7 +1138,7 @@ async function publicOrder(DB, code, phone) {
   return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation', can_pay: approved && !livePay.length && f.status !== 'delivered', pay_rejected: approved && !livePay.length && f.payments.length > 0,
     status: f.status, status_label: f.status_label, payment_status: f.payment_status, payment_status_label: f.payment_status_label, order_type: f.order_type, type_label: f.type_label,
     customer_name: f.customer_name, subtotal: f.subtotal, delivery_fee: f.delivery_fee, total_usd: f.total_usd, total_bs: f.total_bs, exchange_rate: f.exchange_rate,
-    delivery_zone_name: f.delivery_zone_name, delivery_address: f.delivery_address, delivery_status: f.delivery_status, delivery_status_label: f.delivery_status_label,
+    delivery_address: f.delivery_address, delivery_status: f.delivery_status, delivery_status_label: f.delivery_status_label,
     driver_name: f.driver ? f.driver.name : null,
     delivery_events: f.delivery_events.map(e => ({ stage: e.stage, stage_label: e.stage_label, note: e.note, created_at: e.created_at, driver_name: e.driver_name })),
     requested_time: f.requested_time, dinein_table: f.dinein_table, created_at: f.created_at,
