@@ -46,7 +46,13 @@ const simple = qa(`SELECT p.* FROM products p WHERE p.available=1 AND p.category
   AND NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AND NOT EXISTS (SELECT 1 FROM option_groups g WHERE g.product_id=p.id)
   AND NOT EXISTS (SELECT 1 FROM product_ingredients i WHERE i.product_id=p.id) ORDER BY p.id LIMIT 3`);
 const withVar = q1(`SELECT p.* FROM products p WHERE p.available=1 AND EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AND NOT EXISTS (SELECT 1 FROM option_groups g WHERE g.product_id=p.id AND g.is_required=1) LIMIT 1`);
-const zone = q1('SELECT * FROM delivery_zones WHERE active=1 ORDER BY id LIMIT 1');
+const zone = q1('SELECT * FROM delivery_zones WHERE active=1 AND center_lat IS NOT NULL AND center_lng IS NOT NULL AND radius_km > 0 ORDER BY id LIMIT 1');
+const originRows = qa("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('map_lat','map_lng')");
+const origin = Object.fromEntries(originRows.map(x => [x.setting_key, Number(x.setting_value)]));
+const deliveryLat = Number(zone?.center_lat); const deliveryLng = Number(zone?.center_lng);
+const rad = d => d * Math.PI / 180;
+const distanceKm = (a,b,c,d) => { const p=rad(c-a), q=rad(d-b), h=Math.sin(p/2)**2 + Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(q/2)**2; return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h)); };
+const expectedDeliveryFee = Math.round((distanceKm(origin.map_lat, origin.map_lng, deliveryLat, deliveryLng) / 1.75) * 100) / 100;
 check('datos de prueba disponibles', simple.length >= 2 && zone, JSON.stringify({ s: simple.length, v: !!withVar, z: !!zone }));
 
 // --- bootstrap + validaciones ---
@@ -57,6 +63,8 @@ r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:{.
 r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:999999, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('producto inexistente rechazado', !r.j.ok && /disponible/.test(r.j.error));
 if (withVar) { r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:withVar.id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('presentación obligatoria', !r.j.ok && /presentaci/i.test(r.j.error), r.j.error); }
 r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:cust, items:[{product_id:simple[0].id, qty:1}], delivery_zone_id: zone.id, delivery_address:'corta', payments:[{method:'efectivo_usd'}] } }); check('dirección corta rechazada', !r.j.ok && /dirección/i.test(r.j.error));
+r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:cust, items:[{product_id:simple[0].id, qty:1}], delivery_address:'Calle 5 con Av. Principal, casa 12', payments:[{method:'efectivo_usd'}] } });
+check('delivery exige ubicación del mapa', !r.j.ok && /ubicación exacta en el mapa/i.test(r.j.error), r.j.error);
 r = await call('order', { method:'POST', body:{ order_type:'dinein', customer:cust, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('mesa obligatoria', !r.j.ok && /mesa/i.test(r.j.error));
 
 // --- pedido retiro, efectivo ---
@@ -68,9 +76,10 @@ check('mensaje de WhatsApp', o1.whatsapp_url.startsWith('https://wa.me/584125887
 let cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234'); check('cliente creado', cu && cu.orders_count === 1 && cu.email === 'maria@test.com');
 
 // --- pedido delivery, pago móvil con comprobante ---
-r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:{...cust, name:'María López G.'}, delivery_zone_id: zone.id, delivery_address:'Calle 5 con Av. Principal, casa 12', delivery_reference:'portón azul',
+r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:{...cust, name:'María López G.'}, delivery_address:'Calle 5 con Av. Principal, casa 12', delivery_reference:'portón azul',
+  delivery_lat:deliveryLat, delivery_lng:deliveryLng,
   items:[{product_id:simple[1].id, qty:1}], payments:[{method:'pago_movil', reference:'0012345', bank:'Banesco', proof_data: PNG}] } });
-check('pedido delivery + pago móvil + comprobante', r.j.ok && r.j.data.payment_status === 'pending' && Math.abs(r.j.data.total_usd - (Number(simple[1].base_price) + Number(zone.fee))) < 0.001, JSON.stringify(r.j));
+check('pedido delivery + pago móvil + comprobante (sin seleccionar zona)', r.j.ok && r.j.data.payment_status === 'pending' && Math.abs(r.j.data.total_usd - (Number(simple[1].base_price) + expectedDeliveryFee)) < 0.001, JSON.stringify(r.j));
 const o2 = r.j.data; const f = q1("SELECT path, mime FROM files WHERE path LIKE 'proofs/%'");
 check('sin comprobante antes de la aprobación', !f);
 cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234'); check('cliente reutilizado (2 pedidos)', cu.orders_count === 2 && cu.name === 'María López G.');
