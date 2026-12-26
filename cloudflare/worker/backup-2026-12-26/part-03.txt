@@ -1,0 +1,173 @@
+ttings.exchange_rate_auto = settings.exchange_rate_auto === '0' ? '0' : '1';
+  return { settings, zones, payment_accounts: accounts, open_status: openStatus(Array.isArray(hours) ? {} : hours), exchange_rate: rate };
+}
+async function saveSettings(DB, body) {
+  const settings = body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings) ? { ...body.settings } : {};
+  if ('exchange_rate' in settings && Number(settings.exchange_rate) <= 0) return fail('La tasa debe ser mayor a cero.');
+  if (settings.business_hours && typeof settings.business_hours === 'object') {
+    const clean = {};
+    for (const day of ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']) {
+      const row = settings.business_hours[day] && typeof settings.business_hours[day] === 'object' ? settings.business_hours[day] : {};
+      clean[day] = { open: /^\d{2}:\d{2}$/.test(String(row.open ?? '')) ? row.open : '07:00', close: /^\d{2}:\d{2}$/.test(String(row.close ?? '')) ? row.close : '23:00', closed: truthy(row.closed) };
+    }
+    settings.business_hours = clean;
+  }
+  const curSettings = await settingsMap(DB);
+  const autoRate = 'exchange_rate_auto' in settings ? truthy(settings.exchange_rate_auto) : curSettings.exchange_rate_auto !== '0';
+  const stmts = settingsStatements(DB, settings, autoRate);
+  const turnedOnAuto = autoRate && curSettings.exchange_rate_auto === '0';
+  if (Array.isArray(body.zones)) {
+    stmts.push(DB.prepare('DELETE FROM delivery_zones'));
+    let i = 0;
+    for (const zone of body.zones) {
+      const name = String(zone && zone.name || '').trim(); if (name === '') continue;
+      const ok2 = validCoords(zone.center_lat ?? null, zone.center_lng ?? null);
+      const lat = ok2 ? Math.round(Number(zone.center_lat) * 1e7) / 1e7 : null; const lng = ok2 ? Math.round(Number(zone.center_lng) * 1e7) / 1e7 : null;
+      stmts.push(DB.prepare('INSERT INTO delivery_zones (name, fee, eta_min, eta_max, center_lat, center_lng, radius_km, active, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(
+        mbSub(name, 140), Math.max(0, safeFloat(zone.fee)), safeInt(zone.eta_min ?? 30, 5, 240), safeInt(zone.eta_max ?? 50, 5, 240), lat, lng,
+        Math.max(0, Math.min(60, safeFloat(zone.radius_km))), 'active' in zone ? (truthy(zone.active) ? 1 : 0) : 1, ++i));
+    }
+  }
+  if (Array.isArray(body.payment_accounts)) {
+    if (body.payment_accounts.length > 12) return fail('Puedes registrar hasta 12 cuentas de Pago Móvil.');
+    stmts.push(DB.prepare("DELETE FROM payment_accounts WHERE method = 'pago_movil'"));
+    let first = null; let sort = 0;
+    for (const a of body.payment_accounts) {
+      if (!a || typeof a !== 'object') continue;
+      const label = mbSub(String(a.label ?? '').trim(), 80); const bank = mbSub(String(a.bank ?? '').trim(), 120); const phone = mbSub(String(a.phone ?? '').trim(), 40);
+      const cedula = mbSub(String(a.cedula ?? '').trim(), 30); const holder = mbSub(String(a.holder ?? '').trim(), 120);
+      if (!label && !bank && !phone && !cedula && !holder) continue;
+      const active = 'active' in a ? (truthy(a.active) ? 1 : 0) : 1; sort++;
+      stmts.push(DB.prepare("INSERT INTO payment_accounts (method, label, bank, phone, cedula, holder, active, sort_order) VALUES ('pago_movil', ?, ?, ?, ?, ?, ?, ?)").bind(label, bank, phone, cedula, holder, active, sort));
+      if (active && first === null) first = { bank, phone, cedula, holder };
+    }
+    stmts.push(...settingsStatements(DB, first
+      ? { payment_pago_movil_bank: first.bank, payment_pago_movil_phone: first.phone, payment_pago_movil_cedula: first.cedula, payment_pago_movil_holder: first.holder }
+      : { payment_pago_movil_bank: '', payment_pago_movil_phone: '', payment_pago_movil_cedula: '', payment_pago_movil_holder: '' }));
+  }
+  if (stmts.length) await DB.batch(stmts);
+  if (turnedOnAuto) await refreshExchangeRate(DB, true);
+  return ok({ saved: true });
+}
+
+
+// =====================================================================
+// Pedidos de reparto y repartidores (equivale a DriverService.php, driver.php y partes de OrderService.php)
+// =====================================================================
+const VEHICLE_TYPES = { moto: 'Moto', carro: 'Carro', bicicleta: 'Bicicleta', otro: 'Otro' };
+const STAGES = { assigned: 'Asignado', at_restaurant: 'Recibido en el restaurante', on_route: 'En camino', delivered: 'Entregado al cliente', confirmed: 'Entrega confirmada' };
+const stageLabel = s => STAGES[s] || s;
+const ORDER_STATUS = { pending_confirmation: 'Recibido', confirmed: 'Confirmado', preparing: 'En preparación', ready: 'Listo', on_the_way: 'En camino', delivered: 'Entregado', cancelled: 'Cancelado' };
+const PAYMENT_STATUS = { pending: 'Pago pendiente', under_review: 'Por verificar', verified: 'Pago verificado', rejected: 'Pago rechazado', partial: 'Pago parcial' };
+const ORDER_TYPES = { delivery: 'Delivery', pickup: 'Retiro Express', dinein: 'En el local' };
+const today = () => nowSql().slice(0, 10);
+const uploadUrl = p => (p ? `/uploads/${String(p).replace(/^\/+/, '')}` : null);
+const phoneNormalized = phone => { let d = String(phone).replace(/\D+/g, ''); if (d.startsWith('0') && d.length === 11) d = '58' + d.slice(1); if (d.startsWith('58') && d.length === 12) return d; if (d.length === 10) return '58' + d; return d; };
+const MAX_PHOTO_BYTES = 1400000; // límite por fila de D1 (2 MB) con margen
+
+function decodeImage(data) {
+  if (typeof data !== 'string' || data === '') return null;
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,/.exec(data.slice(0, 40));
+  if (!m) throw new ApiError('La foto debe ser JPG, PNG o WEBP.');
+  const b64 = data.slice(m[0].length).replace(/[\r\n]/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64.slice(0, 64))) throw new ApiError('La foto está dañada.');
+  if (Math.floor(b64.length * 3 / 4) > MAX_PHOTO_BYTES) throw new ApiError('La foto es demasiado pesada. Usa una imagen de menos de 1.4 MB.');
+  let head; try { head = atob(b64.slice(0, 16)); } catch (_) { throw new ApiError('La foto está dañada.'); }
+  const isJpg = head.startsWith('\xff\xd8\xff'); const isPng = head.startsWith('\x89PNG'); const isWebp = head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP';
+  if (!(isJpg || isPng || isWebp)) throw new ApiError('El archivo no es una imagen válida.');
+  return { mime: isJpg ? 'image/jpeg' : isPng ? 'image/png' : 'image/webp', ext: isJpg ? 'jpg' : isPng ? 'png' : 'webp', b64 };
+}
+async function storePhoto(DB, driverId, photo, kind) {
+  const path = `drivers/${driverId}-${kind}-${b64u(crypto.getRandomValues(new Uint8Array(4)))}.${photo.ext}`;
+  const column = kind === 'document' ? 'document_photo_path' : 'photo_path';
+  await DB.batch([
+    DB.prepare('INSERT INTO files (path, mime, data, created_at) VALUES (?, ?, ?, ?)').bind(path, photo.mime, photo.b64, nowSql()),
+    DB.prepare(`UPDATE drivers SET ${column} = ? WHERE id = ?`).bind(path, driverId),
+  ]);
+  return path;
+}
+const removeFile = (DB, path) => (path ? DB.prepare('DELETE FROM files WHERE path = ?').bind(path).run() : null);
+
+async function driverCounts(DB, id) {
+  const r = await DB.prepare(`SELECT SUM(CASE WHEN status NOT IN ('delivered','cancelled') THEN 1 ELSE 0 END) AS a,
+    SUM(CASE WHEN delivery_status = 'confirmed' AND substr(updated_at, 1, 10) = ? THEN 1 ELSE 0 END) AS d FROM orders WHERE driver_id = ?`).bind(today(), id).first();
+  return { active_orders: +(r && r.a || 0), delivered_today: +(r && r.d || 0) };
+}
+function presentDriver(d, counts = null) {
+  const { password_hash, ...rest } = d;
+  return { ...rest, id: +d.id, active: +d.active, photo_url: uploadUrl(d.photo_path), document_photo_url: uploadUrl(d.document_photo_path),
+    vehicle_type_label: VEHICLE_TYPES[d.vehicle_type || 'otro'] || 'Otro', availability_label: (d.availability || 'available') === 'available' ? 'Disponible' : 'Fuera de servicio', ...(counts || {}) };
+}
+async function currentDriver(DB, sess) {
+  if (!sess) return null;
+  const d = await DB.prepare('SELECT * FROM drivers WHERE id = ? LIMIT 1').bind(sess.d).first();
+  if (!d || !+d.active) return null;
+  await DB.prepare('UPDATE drivers SET last_seen_at = ? WHERE id = ?').bind(nowSql(), d.id).run();
+  return presentDriver(d, await driverCounts(DB, d.id));
+}
+
+// ---- pedidos ----
+async function hydrateOrder(DB, order) {
+  const id = +order.id;
+  const [itemsR, optsR, payR, histR, evR] = await DB.batch([
+    DB.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').bind(id),
+    DB.prepare('SELECT o.* FROM order_item_options o INNER JOIN order_items i ON i.id = o.order_item_id WHERE i.order_id = ? ORDER BY o.id').bind(id),
+    DB.prepare('SELECT * FROM payments WHERE order_id = ? ORDER BY id').bind(id),
+    DB.prepare('SELECT * FROM order_status_history WHERE order_id = ? ORDER BY id').bind(id),
+    DB.prepare('SELECT e.*, d.name AS driver_name FROM order_delivery_events e LEFT JOIN drivers d ON d.id = e.driver_id WHERE e.order_id = ? ORDER BY e.created_at, e.id').bind(id),
+  ]);
+  const items = itemsR.results.map(it => {
+    let pb = null; try { pb = JSON.parse(it.price_breakdown ?? 'null'); } catch (_) { pb = null; }
+    return { ...it, options: optsR.results.filter(o => o.order_item_id === it.id), price_breakdown: pb, quantity: +it.quantity, unit_price: Number(it.unit_price), line_total: Number(it.line_total) };
+  });
+  const payments = payR.results.map(p => ({ ...p, amount_usd: Number(p.amount_usd), amount_bs: Number(p.amount_bs), proof_url: uploadUrl(p.proof_path) }));
+  const events = evR.results.map(e => ({ ...e, driver_id: e.driver_id !== null ? +e.driver_id : null, lat: e.lat !== null ? Number(e.lat) : null, lng: e.lng !== null ? Number(e.lng) : null, stage_label: stageLabel(String(e.stage)) }));
+  let driver = null;
+  if (order.driver_id) {
+    const d = await DB.prepare('SELECT id, name, phone, phone_normalized, photo_path, vehicle_type, vehicle_plate, availability FROM drivers WHERE id = ?').bind(order.driver_id).first();
+    if (d) driver = { ...d, id: +d.id, photo_url: uploadUrl(d.photo_path), vehicle_type_label: VEHICLE_TYPES[d.vehicle_type || 'otro'] || 'Otro' };
+  }
+  const ds = order.delivery_status || 'unassigned';
+  return { ...order, id, delivery_lat: order.delivery_lat !== null ? Number(order.delivery_lat) : null, delivery_lng: order.delivery_lng !== null ? Number(order.delivery_lng) : null,
+    delivery_status: ds, delivery_status_label: stageLabel(ds), driver, delivery_events: events,
+    subtotal: Number(order.subtotal), delivery_fee: Number(order.delivery_fee), discount: Number(order.discount), total_usd: Number(order.total_usd), exchange_rate: Number(order.exchange_rate), total_bs: Number(order.total_bs),
+    items, payments, history: histR.results, items_count: items.reduce((a, i) => a + i.quantity, 0),
+    status_label: ORDER_STATUS[order.status] || order.status, payment_status_label: PAYMENT_STATUS[order.payment_status] || order.payment_status, type_label: ORDER_TYPES[order.order_type] || order.order_type };
+}
+async function getOrderById(DB, id) {
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
+  if (!order) throw new ApiError('Pedido no encontrado.', 404);
+  return hydrateOrder(DB, order);
+}
+function driverOrderSummary(o) {
+  const ds = o.delivery_status || 'assigned';
+  return { ...o, id: +o.id, total_usd: Number(o.total_usd), items_count: +o.items_count, status_label: ORDER_STATUS[o.status] || o.status, delivery_status: ds, delivery_stage_label: stageLabel(ds),
+    delivery_lat: o.delivery_lat !== null ? Number(o.delivery_lat) : null, delivery_lng: o.delivery_lng !== null ? Number(o.delivery_lng) : null };
+}
+async function assignedOrders(DB, driverId) {
+  const { results } = await DB.prepare(`SELECT o.*, (SELECT COALESCE(SUM(quantity), 0) FROM order_items WHERE order_id = o.id) AS items_count
+    FROM orders o WHERE o.driver_id = ? AND o.status <> 'cancelled'
+    ORDER BY (o.delivery_status IN ('delivered','confirmed')) ASC, o.created_at DESC LIMIT 80`).bind(driverId).all();
+  const active = []; const history = [];
+  for (const row of results) { const o = driverOrderSummary(row); (['delivered', 'confirmed'].includes(o.delivery_status) || o.status === 'delivered' ? history : active).push(o); }
+  const c = await driverCounts(DB, driverId);
+  return { active, history: history.slice(0, 30), stats: { active: active.length, delivered_today: c.delivered_today } };
+}
+async function awardLoyalty(DB, order, who) {
+  if (!order || +order.loyalty_earned > 0 || !order.customer_id) return [];
+  const row = await DB.prepare("SELECT setting_value FROM settings WHERE setting_key = 'loyalty_rate'").first();
+  const rate = row && Number(row.setting_value) >= 0 && row.setting_value !== '' ? Number(row.setting_value) : 1;
+  const points = Math.floor(Number(order.total_usd) * Math.max(0, rate));
+  if (points <= 0) return [];
+  return [
+    DB.prepare('UPDATE customers SET points = points + ?, total_spent = total_spent + ? WHERE id = ?').bind(points, Number(order.total_usd), order.customer_id),
+    DB.prepare("INSERT INTO loyalty_transactions (customer_id, order_id, points, transaction_type, note, created_at) VALUES (?, ?, ?, 'earn', ?, ?)").bind(order.customer_id, order.id, points, `Puntos por pedido ${order.code} · ${who}`, nowSql()),
+    DB.prepare('UPDATE orders SET loyalty_earned = ? WHERE id = ?').bind(points, order.id),
+  ];
+}
+async function setDeliveryStage(DB, orderId, driverId, stage, lat, lng, note = '') {
+  if (!['at_restaurant', 'on_route', 'delivered', 'confirmed'].includes(stage)) throw new ApiError('Etapa de entrega inválida.');
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ? AND driver_id = ?').bind(orderId, driverId).first();
+  if (!order) throw new ApiError('Este pedido no está asignado a tu cuenta.', 404);
+  if (order.status === 'cancelled') throw new ApiError('El pedido fue cancelado.');
+  const dr = await DB.prepare('SELECT name FROM drivers WHERE id = ?').bind(driverId).first(); const driverName = dr ? dr
