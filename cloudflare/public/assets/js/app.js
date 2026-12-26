@@ -1604,7 +1604,7 @@
         const geoStatus = c.geo_busy
             ? '<div class="geo-chip is-busy" id="checkoutGeoStatus"><span class="geo-spinner"></span><span>Leyendo la dirección de tu ubicación…</span></div>'
             : (c.lat !== null && c.lng !== null)
-                ? `<div class="geo-chip ${c.geo_in_coverage === false ? 'is-warning' : 'is-ok'}" id="checkoutGeoStatus"><span>📍</span><span>${c.geo_in_coverage === false ? 'Esta ubicación está fuera de nuestra cobertura de delivery.' : 'Ubicación confirmada.'}${zone ? ` Área de servicio: ${esc(zone.name)} · ${eta}` : ''}</span></div>`
+                ? `<div class="geo-chip ${c.geo_in_coverage === false ? 'is-warning' : 'is-ok'}" id="checkoutGeoStatus"><span>📍</span><span>${c.geo_in_coverage === false ? 'Esta ubicación está fuera de nuestra cobertura de delivery.' : 'Ubicación confirmada.'}${c.geo_in_coverage === true && zone ? ` Área de servicio: ${esc(zone.name)} · ${eta}` : ''}</span></div>`
                 : '<div class="geo-chip" id="checkoutGeoStatus"><span>🗺️</span><span>Selecciona tu dirección en el mapa para calcular el costo exacto del delivery.</span></div>';
         const feeLabel = c.geo_in_coverage === true
             ? `Tarifa por distancia · ${safeNumber(c.distance_km).toFixed(2)} km desde TORO GALLO`
