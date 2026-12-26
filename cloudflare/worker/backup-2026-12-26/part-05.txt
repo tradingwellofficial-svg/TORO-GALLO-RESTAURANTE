@@ -1,0 +1,179 @@
+l ?? '').trim().toLowerCase(); const password = String(body.password ?? '');
+    const now = Math.floor(Date.now() / 1000); const key = `driver:${request.headers.get('CF-Connecting-IP') || 'local'}`;
+    const row = await DB.prepare('SELECT count, until FROM login_attempts WHERE key = ?').bind(key).first();
+    if (row && row.until > now) return fail('Demasiados intentos. Espera unos minutos.', 429);
+    const d = await DB.prepare('SELECT * FROM drivers WHERE email = ? LIMIT 1').bind(email).first();
+    if (!d || !(await verifyPassword(password, d.password_hash))) {
+      let count = (row ? row.count : 0) + 1; let until = 0; if (count >= 6) { count = 0; until = now + 300; }
+      await DB.prepare('INSERT INTO login_attempts (key, count, until) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count, until = excluded.until').bind(key, count, until).run();
+      return fail('Correo o contraseña incorrectos.', 401);
+    }
+    if (!+d.active) return fail('Tu cuenta aún no está activada. El equipo de TORO GALLO debe aprobarla.', 403);
+    await DB.batch([DB.prepare('DELETE FROM login_attempts WHERE key = ?').bind(key), DB.prepare('UPDATE drivers SET last_login_at = ?, last_seen_at = ? WHERE id = ?').bind(nowSql(), nowSql(), d.id)]);
+    const sess = { d: d.id, c: b64u(crypto.getRandomValues(new Uint8Array(32))), e: now + SESSION_TTL };
+    const me = await currentDriver(DB, sess);
+    return json({ ok: true, data: await driverPayload(DB, me, sess.c) }, 200, { 'Set-Cookie': await makeCookie(DB, sess, DRIVER_COOKIE) });
+  }
+  if (action === 'driver/logout') return json({ ok: true, data: { logged_out: true } }, 200, { 'Set-Cookie': clearCookieFor(DRIVER_COOKIE) });
+  const sess = await readSession(request, DB, DRIVER_COOKIE);
+  const driver = await currentDriver(DB, sess);
+  if (!driver) return fail('Debes iniciar sesión como repartidor.', 401);
+  if (method === 'POST' && !safeEq(request.headers.get('X-CSRF-Token') || '', sess.c)) return fail('Token de seguridad inválido. Recarga la página.', 419);
+  const url = new URL(request.url);
+  if (action === 'driver/session') return method === 'GET' ? ok(await driverPayload(DB, driver, sess.c)) : fail('Método no permitido.', 405);
+  if (action === 'driver/orders') return method === 'GET' ? ok(await assignedOrders(DB, driver.id)) : fail('Método no permitido.', 405);
+  if (action === 'driver/order') {
+    if (method !== 'GET') return fail('Método no permitido.', 405);
+    const id = safeInt(url.searchParams.get('id') ?? 0);
+    const o = await DB.prepare('SELECT * FROM orders WHERE id = ? AND driver_id = ? LIMIT 1').bind(id, driver.id).first();
+    if (!o) return fail('Este pedido no está asignado a tu cuenta.', 404);
+    return ok(await hydrateOrder(DB, o));
+  }
+  if (action === 'driver/stage' && method === 'POST') {
+    const b = await jsonBody(request);
+    const lat = b.lat !== undefined && b.lat !== null && b.lat !== '' && Number.isFinite(Number(b.lat)) ? Number(b.lat) : null;
+    const lng = b.lng !== undefined && b.lng !== null && b.lng !== '' && Number.isFinite(Number(b.lng)) ? Number(b.lng) : null;
+    return ok(await setDeliveryStage(DB, safeInt(b.order_id ?? 0), driver.id, String(b.stage ?? ''), lat, lng, String(b.note ?? '')));
+  }
+  if (action === 'driver/availability' && method === 'POST') {
+    const a = String((await jsonBody(request)).availability ?? 'available');
+    if (!['available', 'off_duty'].includes(a)) return fail('Disponibilidad inválida.');
+    await DB.prepare('UPDATE drivers SET availability = ? WHERE id = ?').bind(a, driver.id).run();
+    return ok(await getDriver(DB, driver.id));
+  }
+  return fail('Acción de transporte no encontrada.', 404);
+}
+
+// ---- archivos subidos (fotos y comprobantes): solo con sesión autorizada ----
+async function serveUpload(request, env, url) {
+  const DB = env.DB; const path = decodeURIComponent(url.pathname.replace(/^\/uploads\//, ''));
+  if (!/^(drivers|proofs)\/[A-Za-z0-9._-]+$/.test(path)) return new Response('No encontrado', { status: 404 });
+  let allowed = false;
+  const admin = await currentUser(DB, await readSession(request, DB));
+  if (admin) allowed = admin.permissions.includes(path.startsWith('drivers/') ? 'drivers.view' : 'orders.view');
+  if (!allowed && path.startsWith('drivers/')) {
+    const dsess = await readSession(request, DB, DRIVER_COOKIE);
+    if (dsess && path.startsWith(`drivers/${dsess.d}-`)) allowed = true;
+  }
+  if (!allowed) return new Response('No autorizado', { status: 403, headers: { 'Cache-Control': 'no-store' } });
+  const f = await DB.prepare('SELECT mime, data FROM files WHERE path = ?').bind(path).first();
+  if (!f) return new Response('No encontrado', { status: 404 });
+  const bin = atob(f.data); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Response(bytes, { headers: { 'Content-Type': f.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' } });
+}
+
+// =====================================================================
+// Pedidos de clientes (equivale a OrderService::create, public.php, WhatsApp.php y Geo.php)
+// =====================================================================
+const money = v => Math.round((Number(v) + 1e-7) * 100) / 100;
+const nf = (n, dec = 2, dp = '.', ts = ',') => { const [i, d] = Math.abs(Number(n) || 0).toFixed(dec).split('.'); return (Number(n) < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, ts) + (dec ? dp + d : ''); };
+const daysAgoSql = n => new Date(Date.now() - 4 * 3600 * 1000 - n * 86400 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+const METHOD_LABEL = { pago_movil: 'Pago Móvil', zelle: 'Zelle', efectivo_usd: 'Efectivo USD', punto_venta: 'Punto de venta', c2p: 'C2P' };
+const METHOD_SETTING = { pago_movil: 'payment_pago_movil_enabled', zelle: 'payment_zelle_enabled', efectivo_usd: 'payment_cash_enabled', punto_venta: 'payment_pos_enabled', c2p: 'payment_c2p_enabled' };
+const DIGITAL = ['pago_movil', 'zelle', 'c2p'];
+const TRANSITIONS = { pending_confirmation: ['confirmed', 'cancelled'], confirmed: ['preparing', 'cancelled'], preparing: ['ready', 'cancelled'], ready: ['on_the_way', 'delivered', 'cancelled'], on_the_way: ['delivered'], delivered: [], cancelled: [] };
+async function settingsMap(DB) { const { results } = await DB.prepare('SELECT setting_key, setting_value FROM settings').all(); return Object.fromEntries(results.map(r => [r.setting_key, r.setting_value])); }
+const rateOf = s => (Number(s.exchange_rate) > 0 ? Number(s.exchange_rate) : 40);
+const slugify = text => { let t = String(text).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); t = t.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); return t || 'item'; };
+
+// ---- mensaje de WhatsApp ----
+function whatsappComanda(order, s) {
+  const L = [];
+  L.push('*TORO GALLO · NUEVO PEDIDO*', `Pedido: *${order.code || ''}*`, `Tipo: ${ORDER_TYPES[order.order_type] || order.order_type}`, `Cliente: ${order.customer_name || ''}`, `Teléfono: ${order.customer_phone || ''}`);
+  if (order.status === 'pending_confirmation') L.push('Estado: *Pendiente de aprobación* (confirmar disponibilidad)');
+  if (order.customer_cedula) L.push(`Cédula: ${order.customer_cedula}`);
+  L.push('');
+  if (order.order_type === 'delivery') {
+    L.push('*Delivery*', `Zona: ${order.delivery_zone_name || ''}`, `Dirección: ${order.delivery_address || ''}`);
+    if (order.delivery_reference) L.push(`Referencia: ${order.delivery_reference}`);
+  } else if (order.order_type === 'pickup') {
+    L.push(`*Retiro Express* · ${order.requested_time || 'Lo antes posible'}`, 'Vía de servicio, frente al elevado de Yaritagua.');
+  } else {
+    L.push('*En el local*', `Mesa: ${order.dinein_table || ''}`);
+    if (order.dinein_guests) L.push(`Personas: ${order.dinein_guests}`);
+  }
+  L.push('', '*PEDIDO*');
+  for (const item of order.items || []) {
+    let title = `${+item.quantity}x ${item.product_name}`;
+    if (item.variant_name) title += ` (${item.variant_name})`;
+    L.push(`${title} · $${nf(item.line_total)}`);
+    const grouped = {};
+    for (const o of item.options || []) (grouped[o.group_name] ||= []).push(o.option_name);
+    for (const [g, names] of Object.entries(grouped)) L.push(`   · ${g}: ${names.join(', ')}`);
+    if (item.notes) L.push(`   · Nota: ${item.notes}`);
+  }
+  L.push('', `Subtotal: $${nf(order.subtotal)}`);
+  if (Number(order.delivery_fee) > 0) L.push(`Delivery: $${nf(order.delivery_fee)}`);
+  if (Number(order.discount) > 0) L.push(`Descuento: -$${nf(order.discount)}`);
+  L.push(`*TOTAL USD: $${nf(order.total_usd)}*`, `*TOTAL Bs: ${nf(order.total_bs, 2, ',', '.')}*`, `Tasa: ${nf(order.exchange_rate, 2, ',', '.')} Bs/USD`, '', '*PAGO*');
+  for (const p of order.payments || []) {
+    let label = `${METHOD_LABEL[p.method] || p.method} · $${nf(p.amount_usd)}`;
+    if (p.bank) label += ` · ${p.bank}`;
+    if (p.reference) label += ` · Ref. ${p.reference}`;
+    if (p.proof_path) label += ' · Comprobante cargado';
+    L.push(label);
+  }
+  if (!(order.payments || []).length) L.push('El pago se habilita cuando el local apruebe el pedido.');
+  else L.push(`Estado del pago: ${PAYMENT_STATUS[order.payment_status || 'pending'] || order.payment_status}`);
+  if (order.notes) L.push('', `Nota del pedido: ${order.notes}`);
+  L.push('', String(s.whatsapp_order_footer || '¡Gracias por elegir TORO GALLO desde 1979!'));
+  return L.join('\n');
+}
+const whatsappUrl = (order, s) => `https://wa.me/${String(s.whatsapp_number || '584125887722').replace(/\D+/g, '')}?text=${encodeURIComponent(whatsappComanda(order, s))}`;
+
+// ---- geolocalización ----
+const haversineKm = (lat1, lng1, lat2, lng2) => {
+  const rad = d => d * Math.PI / 180; const dLat = rad(lat2 - lat1); const dLng = rad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+};
+async function resolveZone(DB, lat, lng) {
+  const { results: settingRows } = await DB.prepare("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('map_lat', 'map_lng')").all();
+  const origin = Object.fromEntries(settingRows.map(r => [r.setting_key, Number(r.setting_value)]));
+  const originLat = origin.map_lat; const originLng = origin.map_lng;
+  const validOrigin = Number.isFinite(originLat) && Number.isFinite(originLng);
+  const { results } = await DB.prepare('SELECT id, name, fee, eta_min, eta_max, center_lat, center_lng, radius_km FROM delivery_zones WHERE active = 1 AND center_lat IS NOT NULL AND center_lng IS NOT NULL AND radius_km > 0').all();
+  const distanceKm = validOrigin ? haversineKm(originLat, originLng, lat, lng) : null;
+  const calculatedFee = distanceKm === null ? null : Math.round(distanceKm * 50) / 100;
+  let nearest = null; let covered = null;
+  for (const z of results) {
+    const d = haversineKm(lat, lng, Number(z.center_lat), Number(z.center_lng));
+    const zone = { ...z, id: +z.id, fee: calculatedFee === null ? Number(z.fee) : calculatedFee, eta_min: +z.eta_min, eta_max: +z.eta_max, distance_km: distanceKm === null ? Math.round(d * 100) / 100 : Math.round(distanceKm * 100) / 100 };
+    if (!nearest || d < nearest._d) nearest = { ...zone, _d: d };
+    if (d <= Number(z.radius_km) && (!covered || d < covered._d)) covered = { ...zone, _d: d };
+  }
+  const strip = z => { if (!z) return null; const { _d, ...rest } = z; return rest; };
+  if (covered) return { zone: strip(covered), in_coverage: true, distance_km: distanceKm === null ? covered.distance_km : Math.round(distanceKm * 100) / 100 };
+  return { zone: strip(nearest), in_coverage: false, distance_km: distanceKm === null ? (nearest ? nearest.distance_km : null) : Math.round(distanceKm * 100) / 100 };
+}
+async function geoCacheGet(DB, key) {
+  const r = await DB.prepare('SELECT value, expires FROM geo_cache WHERE key = ?').bind(key).first();
+  if (!r || +r.expires < Math.floor(Date.now() / 1000)) return null;
+  try { return JSON.parse(r.value); } catch (_) { return null; }
+}
+const geoCacheSet = (DB, key, value) => DB.prepare('INSERT INTO geo_cache (key, value, expires) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires = excluded.expires')
+  .bind(key, JSON.stringify(value), Math.floor(Date.now() / 1000) + 2592000).run();
+async function nominatim(path) {
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org${path}`, { headers: { 'User-Agent': 'TORO-GALLO-Delivery/1.1 (admin@torogallo.com)', Accept: 'application/json', 'Accept-Language': 'es' } });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (_) { return null; }
+}
+function formatAddress(data) {
+  const a = data.address && typeof data.address === 'object' ? data.address : {};
+  const t = v => String(v ?? '').trim();
+  const road = t(a.road || a.pedestrian || a.footway || a.path); const house = t(a.house_number);
+  const neighbourhood = t(a.neighbourhood || a.quarter); const suburb = t(a.suburb);
+  const city = t(a.city || a.town || a.village || a.municipality); const county = t(a.county); const state = t(a.state);
+  const line = road !== '' ? road + (house !== '' ? ` #${house}` : '') : '';
+  const parts = [];
+  for (const p of [line, neighbourhood, suburb, city, county, state]) if (p !== '' && !parts.includes(p)) parts.push(p);
+  const address = parts.length ? parts.join(', ') : t(data.display_name);
+  const shortParts = [...new Set([line || road, neighbourhood || suburb, city].filter(v => v !== ''))];
+  return { address: mbSub(address, 480), label: mbSub(shortParts.length ? shortParts.join(', ') : address, 160), road: mbSub(line || road, 160) };
+}
+async function geoReverse(DB, lat, lng) {
+  lat = Math.round(lat * 1e6) / 1e6; lng = Math.round(lng * 1e6) / 1e6;
+  const key = `reverse-${lat}-${lng}`;
+  const cached = await geoCacheGet(DB, key); if (cached) return { ...cached, cached: true
