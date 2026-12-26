@@ -1,0 +1,159 @@
+ WHERE order_id = ?').bind(st, admin.id, ts, mbSub(String(note), 300) || null, orderId),
+    DB.prepare('UPDATE orders SET payment_status = ?, updated_at = ? WHERE id = ?').bind(st, ts, orderId),
+    DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)').bind(orderId, order.status, mbSub(message, 300), admin.name, ts),
+  ]);
+  return getOrderById(DB, orderId);
+}
+async function adminCustomers(DB, search) {
+  let sql = 'SELECT id, name, phone, email, cedula, points, orders_count, total_spent, created_at, updated_at FROM customers'; const params = [];
+  if (String(search).trim() !== '') { sql += ' WHERE name LIKE ? OR phone LIKE ? OR email LIKE ?'; const like = `%${String(search).trim()}%`; params.push(like, like, like); }
+  sql += ' ORDER BY updated_at DESC, id DESC LIMIT 200';
+  const { results } = await DB.prepare(sql).bind(...params).all();
+  return results.map(c => ({ ...c, id: +c.id, points: +c.points, orders_count: +c.orders_count, total_spent: Number(c.total_spent) }));
+}
+
+// ---- menú ----
+async function adminMenu(DB) {
+  const [cR, pR, vR, gR, oR, rR, iR, ctR] = await DB.batch([
+    DB.prepare('SELECT * FROM categories ORDER BY sort_order, id'), DB.prepare('SELECT * FROM products ORDER BY sort_order, id'),
+    DB.prepare('SELECT * FROM product_variants ORDER BY product_id, sort_order, id'), DB.prepare('SELECT * FROM option_groups ORDER BY product_id, sort_order, id'),
+    DB.prepare('SELECT * FROM options ORDER BY group_id, sort_order, id'),
+    DB.prepare('SELECT pi.*, ii.name AS inventory_name, ii.unit FROM product_ingredients pi INNER JOIN inventory_items ii ON ii.id = pi.inventory_item_id ORDER BY pi.product_id, ii.name'),
+    DB.prepare('SELECT * FROM inventory_items WHERE active = 1 ORDER BY name'), DB.prepare('SELECT category_id, COUNT(*) AS total FROM products GROUP BY category_id'),
+  ]);
+  const counts = new Map(ctR.results.map(r => [+r.category_id, +r.total]));
+  const categories = cR.results.map(c => ({ ...c, product_count: counts.get(+c.id) || 0 }));
+  const by = (rows, key) => { const m = new Map(); for (const r of rows) { const k = +r[key]; if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; };
+  const variants = by(vR.results, 'product_id'); const opts = by(oR.results, 'group_id'); const recipes = by(rR.results, 'product_id');
+  const groups = by(gR.results.map(g => ({ ...g, options: opts.get(+g.id) || [] })), 'product_id');
+  const products = pR.results.map(p => ({ ...p, variants: variants.get(+p.id) || [], option_groups: groups.get(+p.id) || [], recipe: recipes.get(+p.id) || [] }));
+  return { categories, products, inventory: iR.results };
+}
+async function uniqueSlug(DB, table, slug, ignoreId) {
+  const base = slug; let n = 2;
+  for (;;) {
+    const row = ignoreId ? await DB.prepare(`SELECT 1 AS x FROM ${table} WHERE slug = ? AND id <> ?`).bind(slug, ignoreId).first() : await DB.prepare(`SELECT 1 AS x FROM ${table} WHERE slug = ?`).bind(slug).first();
+    if (!row) return slug;
+    slug = `${base}-${n++}`;
+  }
+}
+async function saveCategory(DB, p) {
+  let id = safeInt(p.id ?? 0, 0); const name = String(p.name ?? '').trim();
+  if (name === '') throw new ApiError('El nombre de la categoría es obligatorio.');
+  const slug = await uniqueSlug(DB, 'categories', slugify(String(p.slug ?? '').trim() || name), id || null);
+  const data = [name, slug, String(p.description ?? '').trim(), String(p.emoji ?? '🍽️').trim() || '🍽️', String(p.accent ?? '#d84a2b').trim() || '#d84a2b', safeInt(p.sort_order ?? 0), truthy(p.active) ? 1 : 0];
+  if (id) await DB.prepare('UPDATE categories SET name=?, slug=?, description=?, emoji=?, accent=?, sort_order=?, active=? WHERE id=?').bind(...data, id).run();
+  else { const r = await DB.prepare('INSERT INTO categories (name, slug, description, emoji, accent, sort_order, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(...data, nowSql()).run(); id = +r.meta.last_row_id; }
+  return { id };
+}
+async function deleteCategory(DB, id) {
+  const n = await DB.prepare('SELECT COUNT(*) AS n FROM products WHERE category_id = ?').bind(id).first();
+  if (+n.n > 0) throw new ApiError('No puedes eliminar una categoría con productos. Muévelos o desactívalos primero.');
+  await DB.prepare('DELETE FROM categories WHERE id = ?').bind(id).run();
+}
+async function saveProduct(DB, p) {
+  let id = safeInt(p.id ?? 0, 0); const name = String(p.name ?? '').trim(); const categoryId = safeInt(p.category_id ?? 0, 0);
+  if (name === '') throw new ApiError('El nombre del producto es obligatorio.');
+  if (!(await DB.prepare('SELECT 1 AS x FROM categories WHERE id = ?').bind(categoryId).first())) throw new ApiError('Selecciona una categoría válida.');
+  const price = safeFloat(p.base_price); if (price < 0) throw new ApiError('El precio no puede ser negativo.');
+  const slug = await uniqueSlug(DB, 'products', slugify(String(p.slug ?? '').trim() || name), id || null);
+  const variants = Array.isArray(p.variants) ? p.variants : []; const groups = Array.isArray(p.option_groups) ? p.option_groups : []; const recipe = Array.isArray(p.recipe) ? p.recipe : [];
+  const ts = nowSql();
+  const fields = [categoryId, name, slug, String(p.description ?? '').trim(), money(price), String(p.emoji ?? '🍽️').trim() || '🍽️', String(p.badge ?? '').trim() || null,
+    truthy(p.available) ? 1 : 0, truthy(p.featured) ? 1 : 0, safeInt(p.prep_minutes ?? 20, 1, 240), String(p.pricing_rule ?? 'standard').trim() || 'standard', safeInt(p.sort_order ?? 0)];
+  const stmts = [];
+  if (id) {
+    if (!(await DB.prepare('SELECT 1 AS x FROM products WHERE id = ?').bind(id).first())) throw new ApiError('Producto no encontrado.', 404);
+    stmts.push(DB.prepare('UPDATE products SET category_id=?, name=?, slug=?, description=?, base_price=?, emoji=?, badge=?, available=?, featured=?, prep_minutes=?, pricing_rule=?, sort_order=?, updated_at=? WHERE id=?').bind(...fields, ts, id));
+    stmts.push(DB.prepare('DELETE FROM product_variants WHERE product_id = ?').bind(id), DB.prepare('DELETE FROM option_groups WHERE product_id = ?').bind(id), DB.prepare('DELETE FROM product_ingredients WHERE product_id = ?').bind(id));
+  } else {
+    stmts.push(DB.prepare('INSERT INTO products (category_id, name, slug, description, base_price, emoji, badge, available, featured, prep_minutes, pricing_rule, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(...fields, ts, ts));
+  }
+  const pid = id ? '?' : '(SELECT id FROM products WHERE slug = ?)'; const pidVal = id ? id : slug;
+  variants.forEach((v, i) => {
+    const vn = String(v && v.name || '').trim(); const vp = safeFloat(v && v.price); if (vn === '' || vp < 0) return;
+    stmts.push(DB.prepare(`INSERT INTO product_variants (product_id, name, price, is_default, sort_order) VALUES (${pid}, ?, ?, ?, ?)`).bind(pidVal, vn, money(vp), truthy(v.is_default) ? 1 : 0, i + 1));
+  });
+  groups.forEach((g, gi) => {
+    const gn = String(g && g.name || '').trim(); if (gn === '') return;
+    const type = g.group_type === 'multiple' ? 'multiple' : 'single';
+    let min = safeInt(g.min_select ?? 0, 0, 50); let max = safeInt(g.max_select ?? 1, 1, 50); if (max < min) max = min;
+    if (type === 'single') { max = 1; min = truthy(g.is_required) ? 1 : 0; }
+    stmts.push(DB.prepare(`INSERT INTO option_groups (product_id, name, group_type, is_required, min_select, max_select, pricing_rule, helper_text, sort_order) VALUES (${pid}, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(pidVal, gn, type, truthy(g.is_required) ? 1 : 0, min, max, String(g.pricing_rule ?? 'standard').trim() || 'standard', String(g.helper_text ?? '').trim() || null, gi + 1));
+    (Array.isArray(g.options) ? g.options : []).forEach((o, oi) => {
+      const on = String(o && o.name || '').trim(); if (on === '') return;
+      stmts.push(DB.prepare(`INSERT INTO options (group_id, name, price_delta, is_default, active, sort_order) VALUES ((SELECT id FROM option_groups WHERE product_id = ${pid} AND sort_order = ?), ?, ?, ?, ?, ?)`)
+        .bind(pidVal, gi + 1, on, money(safeFloat(o.price_delta)), truthy(o.is_default) ? 1 : 0, 'active' in o ? (truthy(o.active) ? 1 : 0) : 1, oi + 1));
+    });
+  });
+  const ing = new Map();
+  for (const r of recipe) { const iid = safeInt((r && r.inventory_item_id) ?? 0, 0); const q = safeFloat(r && r.quantity); if (iid > 0 && q > 0) ing.set(iid, q); }
+  if (ing.size) {
+    const ph = [...ing.keys()].map(() => '?').join(',');
+    const known = new Set((await DB.prepare(`SELECT id FROM inventory_items WHERE id IN (${ph})`).bind(...ing.keys()).all()).results.map(r => +r.id));
+    for (const [iid, q] of ing) if (known.has(iid)) stmts.push(DB.prepare(`INSERT INTO product_ingredients (product_id, variant_id, inventory_item_id, quantity) VALUES (${pid}, NULL, ?, ?)`).bind(pidVal, iid, q));
+  }
+  await DB.batch(stmts);
+  if (!id) id = +(await DB.prepare('SELECT id FROM products WHERE slug = ?').bind(slug).first()).id;
+  return { id };
+}
+
+// ---- inventario ----
+const UNITS = {
+  kg: { label: 'Kilos', short: 'kg', dimension: 'mass', factor: 1000, precision: 3 }, g: { label: 'Gramos', short: 'g', dimension: 'mass', factor: 1, precision: 2 },
+  L: { label: 'Litros', short: 'L', dimension: 'volume', factor: 1000, precision: 3 }, ml: { label: 'Mililitros', short: 'ml', dimension: 'volume', factor: 1, precision: 2 },
+  und: { label: 'Unidades', short: 'und', dimension: 'count', factor: 1, precision: 2 },
+};
+const UNIT_MAP = { kg: 'kg', kilo: 'kg', kilos: 'kg', kilogramo: 'kg', kilogramos: 'kg', g: 'g', gr: 'g', gramo: 'g', gramos: 'g', l: 'L', lt: 'L', lts: 'L', litro: 'L', litros: 'L',
+  ml: 'ml', mililitro: 'ml', mililitros: 'ml', und: 'und', un: 'und', unidad: 'und', unidades: 'und', paquete: 'und', paquetes: 'und' };
+const normalizeUnit = u => UNIT_MAP[String(u).trim().toLowerCase()] || 'und';
+const unitsCatalog = () => Object.entries(UNITS).map(([value, m]) => ({ value, ...m }));
+function conversionFactor(from, to) { from = normalizeUnit(from); to = normalizeUnit(to); if (from === to) return 1; const a = UNITS[from]; const b = UNITS[to]; return a.dimension !== b.dimension ? null : a.factor / b.factor; }
+async function inventoryPayload(DB) {
+  const [iR, mR] = await DB.batch([
+    DB.prepare('SELECT * FROM inventory_items ORDER BY active DESC, name'),
+    DB.prepare('SELECT m.*, i.name AS inventory_name, i.unit FROM inventory_movements m INNER JOIN inventory_items i ON i.id = m.inventory_item_id ORDER BY m.created_at DESC, m.id DESC LIMIT 80'),
+  ]);
+  const todayMs = Date.parse(`${today()}T00:00:00Z`); let totalValue = 0;
+  const items = iR.results.map(it => {
+    const unit = normalizeUnit(it.unit); const meta = UNITS[unit];
+    const o = { ...it, unit, unit_label: meta.label, unit_short: meta.short, precision: meta.precision, stock: Number(it.stock), min_stock: Number(it.min_stock), unit_cost: Number(it.unit_cost) };
+    o.value = money(o.stock * o.unit_cost); o.total_value = o.value; o.low_stock = o.stock <= o.min_stock;
+    o.expired = false; o.expiring_soon = false; o.days_to_expiry = null; o.expiry_label = null;
+    if (it.expiry_date && /^\d{4}-\d{2}-\d{2}/.test(String(it.expiry_date))) {
+      const d = String(it.expiry_date).slice(0, 10); const days = Math.round((Date.parse(`${d}T00:00:00Z`) - todayMs) / 86400000);
+      if (Number.isFinite(days)) { o.days_to_expiry = days; o.expired = days < 0; o.expiring_soon = days >= 0 && days <= 7; o.expiry_label = `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`; }
+    }
+    totalValue += o.value; return o;
+  });
+  const movements = mR.results.map(m => { const unit = normalizeUnit(m.unit); return { ...m, quantity: Number(m.quantity), unit, unit_short: UNITS[unit].short }; });
+  return { items, movements, total_value: money(totalValue), units: unitsCatalog() };
+}
+async function saveInventoryItem(DB, p) {
+  let id = safeInt(p.id ?? 0, 0); const name = String(p.name ?? '').trim();
+  if (name === '') throw new ApiError('El nombre del insumo es obligatorio.');
+  const unit = normalizeUnit(p.unit ?? 'und'); const stock = Math.max(0, safeFloat(p.stock)); const minStock = Math.max(0, safeFloat(p.min_stock)); const cost = Math.max(0, safeFloat(p.unit_cost));
+  const active = 'active' in p ? (truthy(p.active) ? 1 : 0) : 1;
+  let expiry = String(p.expiry_date ?? '').trim();
+  if (expiry !== '') { const d = new Date(`${expiry}T00:00:00Z`); if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== expiry) throw new ApiError('La fecha de caducidad no es válida.'); } else expiry = null;
+  const ts = nowSql(); let existing = null; let factor = null;
+  if (id) {
+    existing = await DB.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(id).first();
+    if (!existing) throw new ApiError('Insumo no encontrado.');
+    if (normalizeUnit(existing.unit) !== unit) {
+      factor = conversionFactor(existing.unit, unit);
+      if (factor === null && +(await DB.prepare('SELECT COUNT(*) AS n FROM product_ingredients WHERE inventory_item_id = ?').bind(id).first()).n > 0)
+        throw new ApiError('No puedes cambiar entre unidades de peso, volumen y conteo mientras el insumo tenga recetas asociadas.');
+    }
+  }
+  const stmts = [];
+  if (id) {
+    if (factor !== null && Math.abs(factor - 1) > 0.000001) stmts.push(DB.prepare('UPDATE product_ingredients SET quantity = quantity * ? WHERE inventory_item_id = ?').bind(factor, id));
+    stmts.push(DB.prepare('UPDATE inventory_items SET name=?, unit=?, stock=?, min_stock=?, unit_cost=?, expiry_date=?, active=?, updated_at=? WHERE id=?').bind(name, unit, stock, minStock, cost, expiry, active, ts, id));
+    await DB.batch(stmts);
+  } else {
+    const r = await DB.prepare('INSERT INTO inventory_items (name, unit, stock, min_stock, unit_cost, expiry_date, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(name, unit, stock, minStock, cost, expiry, active, ts, ts).run();
+    id = +r.meta.last_row_id;
+  }
+  return {
