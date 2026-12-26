@@ -1,0 +1,183 @@
+ };
+  const data = await nominatim(`/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1&accept-language=es&zoom=18`);
+  let result = { address: '', label: '', road: '', cached: false };
+  if (data && data.address && typeof data.address === 'object') result = { ...result, ...formatAddress(data) };
+  else if (data && data.display_name) { result.address = mbSub(String(data.display_name), 480); result.label = result.address; }
+  if (result.address !== '') await geoCacheSet(DB, key, result);
+  return result;
+}
+async function geoSearch(DB, query) {
+  query = mbSub(String(query || '').trim(), 180);
+  if (Array.from(query).length < 4) return [];
+  const key = `search-${query.toLowerCase()}`;
+  const cached = await geoCacheGet(DB, key); if (cached && cached.results) return cached.results;
+  const data = await nominatim(`/search?format=jsonv2&q=${encodeURIComponent(query)}&addressdetails=1&limit=6&countrycodes=ve&accept-language=es&viewbox=-69.45,10.35,-68.75,9.85&bounded=0`);
+  const results = [];
+  if (Array.isArray(data)) for (const item of data) {
+    if (!item || item.lat === undefined || item.lon === undefined) continue;
+    const f = item.address && typeof item.address === 'object' ? formatAddress(item) : null;
+    const label = String((f && f.address) || item.display_name || '').trim(); if (label === '') continue;
+    results.push({ label: mbSub(label, 240), short: mbSub((f && f.label) || label, 120), lat: Number(item.lat), lng: Number(item.lon), type: String(item.type || '') });
+  }
+  await geoCacheSet(DB, key, { results });
+  return results;
+}
+
+// ---- validación de productos / pagos / comprobantes ----
+async function prepareItems(DB, input) {
+  if (input.length > 40) throw new ApiError('El pedido supera el máximo de 40 líneas. Divide el pedido o contáctanos.');
+  const ids = [...new Set(input.map(r => safeInt(r && r.product_id, 0)))].filter(n => n > 0);
+  if (!ids.length) throw new ApiError('No pudimos validar los productos del pedido.');
+  const ph = ids.map(() => '?').join(',');
+  const [pR, vR, gR, oR] = await DB.batch([
+    DB.prepare(`SELECT p.*, c.active AS category_active FROM products p INNER JOIN categories c ON c.id = p.category_id WHERE p.id IN (${ph})`).bind(...ids),
+    DB.prepare(`SELECT * FROM product_variants WHERE product_id IN (${ph}) ORDER BY sort_order, id`).bind(...ids),
+    DB.prepare(`SELECT * FROM option_groups WHERE product_id IN (${ph}) ORDER BY sort_order, id`).bind(...ids),
+    DB.prepare(`SELECT * FROM options WHERE active = 1 AND group_id IN (SELECT id FROM option_groups WHERE product_id IN (${ph})) ORDER BY sort_order, id`).bind(...ids),
+  ]);
+  const prepared = [];
+  for (const raw of input) {
+    const productId = safeInt(raw && raw.product_id, 0);
+    const quantity = safeInt(raw.qty ?? raw.quantity ?? 1, 1, 30);
+    const product = pR.results.find(p => +p.id === productId);
+    if (!product || !+product.available || !+product.category_active) throw new ApiError('Uno de los productos ya no está disponible. Actualiza tu carrito.');
+    const variantId = safeInt(raw.variant_id ?? 0, 0);
+    let variantName = null; let basePrice = Number(product.base_price);
+    const variants = vR.results.filter(v => +v.product_id === productId);
+    if (variants.length) {
+      if (!variantId) throw new ApiError(`Selecciona una presentación para ${product.name}.`);
+      const sel = variants.find(v => +v.id === variantId);
+      if (!sel) throw new ApiError(`La presentación de ${product.name} no es válida.`);
+      variantName = sel.name; basePrice = Number(sel.price);
+    } else if (variantId) throw new ApiError(`Presentación inválida para ${product.name}.`);
+
+    const groups = gR.results.filter(g => +g.product_id === productId);
+    const optionIds = [...new Set((Array.isArray(raw.option_ids) ? raw.option_ids : []).map(n => parseInt(n, 10)).filter(n => Number.isFinite(n)))];
+    const snapshots = []; const breakdownGroups = []; let optionsTotal = 0;
+    for (const group of groups) {
+      const valid = new Map(oR.results.filter(o => +o.group_id === +group.id).map(o => [+o.id, o]));
+      const selected = optionIds.filter(id => valid.has(id)).map(id => valid.get(id));
+      const count = selected.length; const min = +group.min_select; let max = +group.max_select;
+      if (group.group_type === 'single') max = 1;
+      if (+group.is_required && count < Math.max(1, min)) throw new ApiError(`Completa la opción "${group.name}" de ${product.name}.`);
+      if (count < min) throw new ApiError(`Selecciona al menos ${min} en "${group.name}".`);
+      if (count > max) throw new ApiError(`Selecciona máximo ${max} en "${group.name}".`);
+      if (count === 0) continue;
+      let groupTotal = 0;
+      if ((group.pricing_rule || 'standard') === 'three_for_2_50' && count === 3) {
+        groupTotal = 2.5;
+        snapshots.push({ group_name: group.name, option_name: '3 sabores adicionales (promo)', price_delta: 2.5 });
+        breakdownGroups.push({ name: group.name, total: 2.5, selections: selected.map(o => o.name) });
+      } else {
+        for (const o of selected) { const delta = Number(o.price_delta); groupTotal += delta; snapshots.push({ group_name: group.name, option_name: o.name, price_delta: money(delta) }); }
+        breakdownGroups.push({ name: group.name, total: money(groupTotal), selections: selected.map(o => o.name) });
+      }
+      optionsTotal += groupTotal;
+    }
+    const unitPrice = money(basePrice + optionsTotal);
+    prepared.push({ product_id: productId, variant_id: variantId || null, product_name: product.name, variant_name: variantName, quantity, unit_price: unitPrice, line_total: money(unitPrice * quantity),
+      notes: mbSub(String(raw.notes ?? '').trim(), 400), options: snapshots, breakdown: { base: money(basePrice), variant: variantName, options_total: money(optionsTotal), groups: breakdownGroups } });
+  }
+  return prepared;
+}
+async function assertStock(DB, items) {
+  const need = new Map();
+  for (const item of items) {
+    const { results } = await DB.prepare('SELECT inventory_item_id, quantity, variant_id FROM product_ingredients WHERE product_id = ? AND (variant_id = ? OR variant_id IS NULL)').bind(item.product_id, item.variant_id).all();
+    const vr = results.filter(r => r.variant_id !== null); const sel = vr.length ? vr : results.filter(r => r.variant_id === null);
+    for (const r of sel) { const n = Number(r.quantity) * item.quantity; if (n > 0) need.set(+r.inventory_item_id, (need.get(+r.inventory_item_id) || 0) + n); }
+  }
+  for (const [id, n] of need) {
+    const row = await DB.prepare('SELECT name, stock FROM inventory_items WHERE id = ?').bind(id).first();
+    if (row && Number(row.stock) + 0.000001 < n) throw new ApiError(`No hay stock suficiente de “${row.name}” para completar el pedido. Ajusta las cantidades o contáctanos.`);
+  }
+}
+async function preparePayments(DB, raw, total, rate, s) {
+  if (!Array.isArray(raw) || !raw.length) throw new ApiError('Selecciona un método de pago.');
+  if (raw.length > 3) throw new ApiError('Máximo 3 métodos de pago por pedido.');
+  const accounts = (await DB.prepare("SELECT id, label, bank FROM payment_accounts WHERE method = 'pago_movil' AND active = 1 ORDER BY sort_order, id").all()).results;
+  const out = []; let sum = 0;
+  for (const p of raw) {
+    if (!p || typeof p !== 'object') continue;
+    const method = String(p.method ?? '');
+    if (!METHOD_SETTING[method]) throw new ApiError('Método de pago no válido.');
+    if (!truthy(s[METHOD_SETTING[method]])) throw new ApiError(`El método ${METHOD_LABEL[method]} no está disponible.`);
+    let amount = safeFloat(p.amount_usd); if (raw.length === 1) amount = total;
+    if (amount <= 0) throw new ApiError('Indica el monto de cada método de pago.');
+    const reference = String(p.reference ?? '').trim();
+    if (DIGITAL.includes(method) && reference === '') throw new ApiError(`Indica la referencia de ${METHOD_LABEL[method]}.`);
+    let accountId = 0; let accountLabel = null;
+    if (method === 'pago_movil') {
+      const want = safeInt(p.account_id ?? 0, 0);
+      const acc = accounts.find(a => +a.id === want) || accounts[0];
+      if (acc) { accountId = +acc.id; accountLabel = String(acc.label || '').trim() || String(acc.bank || '').trim(); }
+    }
+    out.push({ method, account_id: accountId > 0 ? accountId : null, account_label: accountLabel, amount_usd: money(amount), reference: mbSub(reference, 120), bank: mbSub(String(p.bank ?? '').trim(), 120),
+      phone: mbSub(String(p.phone ?? '').trim(), 40), cedula: mbSub(String(p.cedula ?? '').trim(), 30), proof_data: p.proof_data || null, status: DIGITAL.includes(method) ? 'under_review' : 'pending' });
+    sum += amount;
+  }
+  if (!out.length) throw new ApiError('Selecciona un método de pago válido.');
+  if (out.length > 1 && Math.abs(sum - total) > 0.02) throw new ApiError('La suma de los pagos no coincide con el total. Ajusta los montos.');
+  if (out.length === 1) out[0].amount_usd = money(total);
+  return { items: out, order_payment_status: out.some(p => DIGITAL.includes(p.method)) ? 'under_review' : 'pending' };
+}
+function decodeProof(data) {
+  if (typeof data !== 'string' || data === '') throw new ApiError('El comprobante no pudo leerse.');
+  const m = /^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,/.exec(data.slice(0, 40));
+  if (!m) throw new ApiError('El comprobante debe ser JPG, PNG, WEBP o PDF.');
+  const b64 = data.slice(m[0].length).replace(/[\r\n]/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64.slice(0, 64))) throw new ApiError('El comprobante está dañado.');
+  if (Math.floor(b64.length * 3 / 4) > MAX_PHOTO_BYTES) throw new ApiError('El comprobante es demasiado pesado (máximo 1.4 MB). Toma una captura de pantalla o reduce la imagen.');
+  let head; try { head = atob(b64.slice(0, 16)); } catch (_) { throw new ApiError('El comprobante está dañado.'); }
+  const isJpg = head.startsWith('\xff\xd8\xff'); const isPng = head.startsWith('\x89PNG'); const isWebp = head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP'; const isPdf = head.startsWith('%PDF');
+  if (!(isJpg || isPng || isWebp || isPdf)) throw new ApiError('El archivo no es una imagen o PDF válido.');
+  return { mime: isJpg ? 'image/jpeg' : isPng ? 'image/png' : isWebp ? 'image/webp' : 'application/pdf', ext: isJpg ? 'jpg' : isPng ? 'png' : isWebp ? 'webp' : 'pdf', b64 };
+}
+async function generateOrderCode(DB) {
+  const ymd = nowSql().slice(2, 10).replace(/-/g, '');
+  for (let i = 0; i < 20; i++) {
+    const code = `TG-${ymd}-${1000 + Math.floor(Math.random() * 9000)}`;
+    if (!(await DB.prepare('SELECT 1 AS x FROM orders WHERE code = ?').bind(code).first())) return code;
+  }
+  return `TG-${ymd}-${b64u(crypto.getRandomValues(new Uint8Array(3))).slice(0, 6).toUpperCase()}`;
+}
+
+// ---- crear pedido ----
+async function createOrder(DB, request, payload) {
+  const ip = request.headers.get('CF-Connecting-IP') || 'local'; const rlKey = `order:${ip}`; const nowS = Math.floor(Date.now() / 1000);
+  const rl = await DB.prepare('SELECT count, until FROM login_attempts WHERE key = ?').bind(rlKey).first();
+  if (rl && rl.until > nowS && rl.count >= 40) throw new ApiError('Hicimos muchos intentos de pedido. Escríbenos por WhatsApp para ayudarte.', 429);
+  const s = await settingsMap(DB); const rate = rateOf(s);
+  const orderType = String(payload.order_type ?? 'delivery');
+  if (!['delivery', 'pickup', 'dinein'].includes(orderType)) throw new ApiError('Selecciona una modalidad de entrega válida.');
+  if (orderType === 'delivery' && !truthy(s.delivery_enabled)) throw new ApiError('Delivery no está disponible en este momento.');
+  if (orderType === 'pickup' && !truthy(s.pickup_enabled)) throw new ApiError('Retiro Express no está disponible en este momento.');
+  if (orderType === 'dinein' && !truthy(s.dinein_enabled)) throw new ApiError('Consumo en local no está disponible en este momento.');
+
+  const c = payload.customer && typeof payload.customer === 'object' ? payload.customer : {};
+  const name = String(c.name ?? '').trim(); const phone = String(c.phone ?? '').trim(); const phoneN = phoneNormalized(phone);
+  if (name === '' || Array.from(name).length < 2) throw new ApiError('Indica tu nombre completo.');
+  if (phoneN.length < 10) throw new ApiError('Indica un teléfono válido (ej. 0412-0000000).');
+  const email = String(c.email ?? '').trim();
+  if (email !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError('El correo no tiene un formato válido.');
+  const cedula = String(c.cedula ?? '').trim();
+
+  const itemsInput = Array.isArray(payload.items) ? payload.items : [];
+  if (!itemsInput.length) throw new ApiError('Tu pedido está vacío.');
+  const items = await prepareItems(DB, itemsInput);
+  await assertStock(DB, items);
+  const subtotal = money(items.reduce((a, i) => a + i.line_total, 0));
+
+  let deliveryFee = 0; let zoneId = null; let zoneName = null; let address = null; let reference = null; let dLat = null; let dLng = null;
+  let table = null; let guests = null; let requestedTime = String(payload.requested_time ?? '').trim();
+  if (orderType === 'delivery') {
+    const zone = await DB.prepare('SELECT * FROM delivery_zones WHERE id = ? AND active = 1').bind(safeInt(payload.delivery_zone_id ?? 0, 0)).first();
+    if (!zone) throw new ApiError('Selecciona una zona de delivery válida.');
+    zoneId = +zone.id; zoneName = zone.name; deliveryFee = money(Number(zone.fee));
+    address = String(payload.delivery_address ?? '').trim(); reference = String(payload.delivery_reference ?? '').trim();
+    if (Array.from(address).length < 8) throw new ApiError('Escribe una dirección de entrega más completa.');
+    const la = payload.delivery_lat ?? null; const lo = payload.delivery_lng ?? null;
+    if (validCoords(la, lo)) {
+      dLat = Math.round(Number(la) * 1e7) / 1e7; dLng = Math.round(Number(lo) * 1e7) / 1e7;
+      const r = await resolveZone(DB, dLat, dLng);
+      if (r.in_coverage && r.zone) { zoneId = +r.zone.id; zoneName = r.zone.name; deliveryFee = money(Number(r
