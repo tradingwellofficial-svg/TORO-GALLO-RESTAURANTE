@@ -46,14 +46,13 @@ const simple = qa(`SELECT p.* FROM products p WHERE p.available=1 AND p.category
   AND NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AND NOT EXISTS (SELECT 1 FROM option_groups g WHERE g.product_id=p.id)
   AND NOT EXISTS (SELECT 1 FROM product_ingredients i WHERE i.product_id=p.id) ORDER BY p.id LIMIT 3`);
 const withVar = q1(`SELECT p.* FROM products p WHERE p.available=1 AND EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) AND NOT EXISTS (SELECT 1 FROM option_groups g WHERE g.product_id=p.id AND g.is_required=1) LIMIT 1`);
-const zone = q1('SELECT * FROM delivery_zones WHERE active=1 AND center_lat IS NOT NULL AND center_lng IS NOT NULL AND radius_km > 0 ORDER BY id LIMIT 1');
 const originRows = qa("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('map_lat','map_lng')");
 const origin = Object.fromEntries(originRows.map(x => [x.setting_key, Number(x.setting_value)]));
-const deliveryLat = Number(zone?.center_lat); const deliveryLng = Number(zone?.center_lng);
+const deliveryLat = Number(origin.map_lat) + 0.05; const deliveryLng = Number(origin.map_lng);
 const rad = d => d * Math.PI / 180;
 const distanceKm = (a,b,c,d) => { const p=rad(c-a), q=rad(d-b), h=Math.sin(p/2)**2 + Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(q/2)**2; return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h)); };
 const expectedDeliveryFee = Math.round((distanceKm(origin.map_lat, origin.map_lng, deliveryLat, deliveryLng) / 1.75) * 100) / 100;
-check('datos de prueba disponibles', simple.length >= 2 && zone, JSON.stringify({ s: simple.length, v: !!withVar, z: !!zone }));
+check('datos de prueba disponibles', simple.length >= 2 && Number.isFinite(deliveryLat) && Number.isFinite(deliveryLng), JSON.stringify({ s: simple.length, v: !!withVar }));
 
 // --- bootstrap + validaciones ---
 let r = await call('bootstrap'); check('bootstrap público', r.j.ok && r.j.data.categories.length > 5);
@@ -124,7 +123,7 @@ r = await call('reviews/order?order_id=' + o1.order_id); check('leer reseña de 
 // geo
 r = await call('geo/search?q=yaritagua centro'); check('búsqueda de direcciones', r.j.ok && r.j.data.results.length === 1 && r.j.data.results[0].lat === 10.0768, JSON.stringify(r.j));
 const before = nomCalls; r = await call('geo/search?q=yaritagua centro'); check('búsqueda en caché', r.j.ok && nomCalls === before);
-r = await call('geo/reverse?lat=10.0768&lng=-69.1257'); check('geocodificación inversa + zona', r.j.ok && r.j.data.address.startsWith('Av. Principal #5') && r.j.data.zone && 'in_coverage' in r.j.data, JSON.stringify(r.j));
+r = await call('geo/reverse?lat=10.0768&lng=-69.1257'); check('geocodificación inversa sin zonas', r.j.ok && r.j.data.address.startsWith('Av. Principal #5') && !('zone' in r.j.data) && Number.isFinite(r.j.data.delivery_fee) && Number.isFinite(r.j.data.distance_km), JSON.stringify(r.j));
 r = await call('geo/reverse?lat=abc&lng=1'); check('coordenadas inválidas', !r.j.ok);
 
 // --- ADMIN ---
