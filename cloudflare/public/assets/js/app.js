@@ -1449,7 +1449,6 @@
         const customer = defaultCustomer();
         return {
             type,
-            zone_id: null,
             delivery_fee: 0,
             distance_km: null,
             address: '',
@@ -1486,11 +1485,6 @@
         if (previousModal) closeModal();
         TG.checkout = createCheckout(type);
         renderCheckout();
-    }
-
-    function checkoutZone() {
-        if (!TG.checkout?.zone_id) return null;
-        return TG.zones.find(zone => Number(zone.id) === Number(TG.checkout.zone_id)) || null;
     }
 
     function checkoutTotals() {
@@ -1598,26 +1592,22 @@
 
     function checkoutDeliveryDetails() {
         const c = TG.checkout;
-        const zone = checkoutZone();
-        const eta = zone ? `${zone.eta_min}-${zone.eta_max} min` : 'por confirmar';
-        const coverage = TG.zones.map(item => esc(item.name)).join(' · ');
         const geoStatus = c.geo_busy
-            ? '<div class="geo-chip is-busy" id="checkoutGeoStatus"><span class="geo-spinner"></span><span>Leyendo la dirección de tu ubicación…</span></div>'
+            ? '<div class="geo-chip is-busy" id="checkoutGeoStatus"><span class="geo-spinner"></span><span>Actualizando la dirección del punto seleccionado…</span></div>'
             : (c.lat !== null && c.lng !== null)
-                ? `<div class="geo-chip ${c.geo_in_coverage === false ? 'is-warning' : 'is-ok'}" id="checkoutGeoStatus"><span>📍</span><span>${c.geo_in_coverage === false ? 'Esta ubicación está fuera de nuestra cobertura de delivery.' : 'Ubicación confirmada.'}${c.geo_in_coverage === true && zone ? ` Área de servicio: ${esc(zone.name)} · ${eta}` : ''}</span></div>`
-                : '<div class="geo-chip" id="checkoutGeoStatus"><span>🗺️</span><span>Selecciona tu dirección en el mapa para calcular el costo exacto del delivery.</span></div>';
-        const feeLabel = c.geo_in_coverage === true
-            ? `Tarifa por distancia · ${safeNumber(c.distance_km).toFixed(2)} km desde TORO GALLO`
-            : c.geo_in_coverage === false ? 'Ubicación fuera del área de servicio' : 'Selecciona tu ubicación en el mapa';
+                ? '<div class="geo-chip is-ok" id="checkoutGeoStatus"><span>📍</span><span>Ubicación del mapa confirmada.</span></div>'
+                : '<div class="geo-chip" id="checkoutGeoStatus"><span>🗺️</span><span>Selecciona tu dirección directamente en el mapa o comparte tu ubicación GPS.</span></div>';
+        const feeLabel = c.distance_km !== null && c.distance_km !== undefined
+            ? `Distancia en línea recta desde TORO GALLO · ${safeNumber(c.distance_km).toFixed(2)} km`
+            : 'Selecciona tu ubicación en el mapa para calcular el delivery';
         return `
             <div class="checkout-detail-box">
-                <div class="checkout-info-banner"><span>🛵</span><span>${esc(TG.settings?.delivery_note || 'Delivery en Yaritagua y zonas cercanas.')}</span></div>
-                <div class="field-hint"><strong>Zonas de servicio:</strong> ${coverage || 'Consulta disponibilidad por WhatsApp'}. La zona es solo informativa; el precio se calcula según tu ubicación exacta en el mapa.</div>
+                <div class="checkout-info-banner"><span>🛵</span><span>${esc(TG.settings?.delivery_note || 'Indica tu dirección y selecciona el punto exacto en el mapa.')}</span></div>
                 <div class="checkout-geo-card">
                     <div class="checkout-geo-head">
                         <div>
-                            <strong>Ubica tu entrega</strong>
-                            <span>Comparte tu GPS o mueve el marcador. La dirección se completa sola.</span>
+                            <strong>Dirección y ubicación de entrega</strong>
+                            <span>Selecciona el punto exacto en el mapa. La dirección se completa automáticamente.</span>
                         </div>
                         <button class="btn btn-outline btn-sm" type="button" data-use-location>
                             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-5.5 7-11a7 7 0 0 0-14 0c0 5.5 7 11 7 11Z"/><circle cx="12" cy="10" r="2.6"/></svg>
@@ -1625,22 +1615,22 @@
                         </button>
                     </div>
                     <div class="checkout-geo-search">
-                        <input class="input" id="checkoutGeoSearch" placeholder="Busca tu calle, sector o punto de referencia…" autocomplete="off">
+                        <input class="input" id="checkoutGeoSearch" placeholder="Busca una calle o dirección…" autocomplete="off">
                         <button class="btn btn-outline" type="button" data-geo-search>Buscar</button>
                     </div>
                     <div class="geo-results" id="checkoutGeoResults" hidden></div>
                     <div class="checkout-map" id="checkoutMap" aria-label="Mapa para fijar tu ubicación de entrega"></div>
                     ${geoStatus}
-                    <p class="field-hint">Arrastra el marcador o toca el mapa. La dirección y la tarifa se actualizan según el punto exacto seleccionado.</p>
+                    <p class="field-hint">Toca el mapa, arrastra el marcador o utiliza tu GPS. El costo se calcula únicamente con las coordenadas del punto seleccionado.</p>
                 </div>
                 <div class="form-grid">
                     <div class="field span-2">
                         <label for="checkoutAddress">Dirección completa <span class="req">*</span></label>
-                        <textarea class="textarea" id="checkoutAddress" data-co-field="address" placeholder="Calle, casa/edificio, sector y punto de referencia…">${esc(c.address)}</textarea>
+                        <textarea class="textarea" id="checkoutAddress" data-co-field="address" placeholder="Calle, casa/edificio y referencias para llegar…">${esc(c.address)}</textarea>
                     </div>
                     <div class="field span-2">
                         <label for="checkoutReference">Referencia adicional <span style="color:var(--muted-2);font-weight:400">(opcional)</span></label>
-                        <input class="input" id="checkoutReference" data-co-field="reference" value="${esc(c.reference)}" placeholder="Portón azul, frente a la panadería…">
+                        <input class="input" id="checkoutReference" data-co-field="reference" value="${esc(c.reference)}" placeholder="Color de la casa, portón, punto cercano…">
                     </div>
                 </div>
                 <div class="zone-fee-line">
@@ -1773,30 +1763,35 @@
     async function lookupCheckoutCoords(lat, lng) {
         const c = TG.checkout;
         if (!c) return;
+        const requestId = (c.geo_request_id || 0) + 1;
+        c.geo_request_id = requestId;
         c.lat = Number(lat);
         c.lng = Number(lng);
         c.geo_busy = true;
         c.geo_status = '';
+        c.geo_in_coverage = null;
+        c.delivery_fee = 0;
+        c.distance_km = null;
         renderCheckout();
         try {
             const data = await api('geo/reverse', { params: { lat: c.lat, lng: c.lng }, quiet: true });
-            if (TG.checkout !== c) return;
-            c.lat = Number(data.lat ?? c.lat);
-            c.lng = Number(data.lng ?? c.lng);
+            if (TG.checkout !== c || c.geo_request_id !== requestId) return;
+            c.lat = Number(data.lat ?? lat);
+            c.lng = Number(data.lng ?? lng);
             if (data.address) c.address = data.address;
             c.geo_label = data.label || '';
-            c.geo_in_coverage = Boolean(data.in_coverage);
-            c.delivery_fee = c.geo_in_coverage && data.zone ? safeNumber(data.zone.fee) : 0;
+            c.geo_in_coverage = true;
+            c.delivery_fee = safeNumber(data.delivery_fee, 0);
             c.distance_km = data.distance_km === null || data.distance_km === undefined ? null : safeNumber(data.distance_km);
-            if (data.zone) {
-                c.zone_id = Number(data.zone.id);
-            }
         } catch (error) {
-            if (TG.checkout !== c) return;
+            if (TG.checkout !== c || c.geo_request_id !== requestId) return;
             c.geo_status = 'error';
-            toast('No pudimos leer la dirección. Puedes escribirla manualmente.', 'error');
+            c.geo_in_coverage = null;
+            c.delivery_fee = 0;
+            c.distance_km = null;
+            toast('No pudimos actualizar la dirección del punto seleccionado. Inténtalo de nuevo.', 'error');
         } finally {
-            if (TG.checkout === c) {
+            if (TG.checkout === c && c.geo_request_id === requestId) {
                 c.geo_busy = false;
                 renderCheckout();
             }
@@ -2422,7 +2417,7 @@
         };
         info('Cliente', o.customer_name);
         info('Tipo', o.type_label);
-        if (o.order_type === 'delivery') { info('Zona', o.delivery_zone_name); info('Dirección', o.delivery_address); }
+        if (o.order_type === 'delivery') info('Dirección', o.delivery_address);
         if (o.order_type === 'pickup') info('Hora de retiro', o.requested_time);
         if (o.order_type === 'dinein') info('Mesa', o.dinein_table);
         y += 6; line();
