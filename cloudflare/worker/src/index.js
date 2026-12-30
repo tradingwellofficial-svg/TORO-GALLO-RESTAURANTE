@@ -158,7 +158,8 @@ async function bootstrap(DB) {
   let pmOk = accounts.some(a => a.method === 'pago_movil' && configured(String(a.bank ?? ''), String(a.cedula ?? '')));
   if (configured(String(all.payment_pago_movil_bank ?? ''), String(all.payment_pago_movil_cedula ?? ''))) pmOk = true;
   const zelle = String(all.payment_zelle_email ?? '');
-  settings.payment_config_warning = (truthy(all.payment_pago_movil_enabled) && !pmOk) || (truthy(all.payment_zelle_enabled) && (zelle === '' || zelle.includes('Configurar')));
+  const transferOk = String(all.payment_transfer_bank ?? '').trim() !== '' && String(all.payment_transfer_account ?? '').trim() !== '' && String(all.payment_transfer_holder ?? '').trim() !== '';
+  settings.payment_config_warning = (truthy(all.payment_pago_movil_enabled) && !pmOk) || (truthy(all.payment_zelle_enabled) && (zelle === '' || zelle.includes('Configurar'))) || (truthy(all.payment_transfer_enabled) && !transferOk);
 
   const zones = zonesR.results.map(z => ({
     ...z, fee: Number(z.fee), eta_min: +z.eta_min, eta_max: +z.eta_max,
