@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import worker from './src/index.js';
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys=ON');
-for (const f of ['0001_schema','0002_seed','0003_auth','0004_files','0005_columns','0006_geo_cache']) db.exec(fs.readFileSync(`../migrations/${f}.sql`,'utf8'));
+for (const f of ['0001_schema','0002_seed','0003_auth','0004_files','0005_columns','0006_geo_cache','0007_manual_delivery_quote_and_bank_transfer']) db.exec(fs.readFileSync(`../migrations/${f}.sql`,'utf8'));
 const b64u = b => Buffer.from(b).toString('base64').replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const salt = crypto.randomBytes(16);
 const hash = `pbkdf2$100000$${b64u(salt)}$${b64u(crypto.pbkdf2Sync('Test-Pass-123', salt, 100000, 32, 'sha256'))}`;
@@ -61,7 +61,7 @@ r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cu
 r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:{...cust, phone:'123'}, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('teléfono inválido rechazado', !r.j.ok && /teléfono/.test(r.j.error));
 r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:999999, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('producto inexistente rechazado', !r.j.ok && /disponible/.test(r.j.error));
 if (withVar) { r = await call('order', { method:'POST', body:{ order_type:'pickup', customer:cust, items:[{product_id:withVar.id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('presentación obligatoria', !r.j.ok && /presentaci/i.test(r.j.error), r.j.error); }
-r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:cust, items:[{product_id:simple[0].id, qty:1}], delivery_zone_id: zone.id, delivery_address:'corta', payments:[{method:'efectivo_usd'}] } }); check('dirección corta rechazada', !r.j.ok && /dirección/i.test(r.j.error));
+r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:cust, items:[{product_id:simple[0].id, qty:1}], delivery_address:'corta', payments:[{method:'efectivo_usd'}] } }); check('dirección corta rechazada', !r.j.ok && /dirección/i.test(r.j.error));
 r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:cust, items:[{product_id:simple[0].id, qty:1}], delivery_address:'Calle 5 con Av. Principal, casa 12', payments:[{method:'efectivo_usd'}] } });
 check('delivery exige ubicación del mapa', !r.j.ok && /ubicación exacta en el mapa/i.test(r.j.error), r.j.error);
 r = await call('order', { method:'POST', body:{ order_type:'dinein', customer:cust, items:[{product_id:simple[0].id, qty:1}], payments:[{method:'efectivo_usd'}] } }); check('mesa obligatoria', !r.j.ok && /mesa/i.test(r.j.error));
@@ -78,11 +78,11 @@ let cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234');
 r = await call('order', { method:'POST', body:{ order_type:'delivery', customer:{...cust, name:'María López G.'}, delivery_address:'Calle 5 con Av. Principal, casa 12', delivery_reference:'portón azul',
   delivery_lat:deliveryLat, delivery_lng:deliveryLng,
   items:[{product_id:simple[1].id, qty:1}], payments:[{method:'pago_movil', reference:'0012345', bank:'Banesco', proof_data: PNG}] } });
-check('pedido delivery + pago móvil + comprobante (sin seleccionar zona)', r.j.ok && r.j.data.payment_status === 'pending' && Math.abs(r.j.data.total_usd - (Number(simple[1].base_price) + expectedDeliveryFee)) < 0.001, JSON.stringify(r.j));
+check('solicitud Delivery sin precios ni tarifa automática', r.j.ok && r.j.data.payment_status === 'pending' && r.j.data.delivery_quote_status === 'pending' && r.j.data.subtotal === null && r.j.data.delivery_fee === null && r.j.data.total_usd === null && r.j.data.total_bs === null && r.j.data.whatsapp_message.includes('TARIFA DELIVERY PENDIENTE') && !r.j.data.whatsapp_message.includes('TOTAL USD'), JSON.stringify(r.j));
 const o2 = r.j.data; const f = q1("SELECT path, mime FROM files WHERE path LIKE 'proofs/%'");
 check('sin comprobante antes de la aprobación', !f);
 cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234'); check('cliente reutilizado (2 pedidos)', cu.orders_count === 2 && cu.name === 'María López G.');
-check('pago, dirección e historial guardados', !q1('SELECT 1 AS x FROM payments WHERE order_id=?', o2.order_id) && q1('SELECT delivery_address FROM orders WHERE id=?', o2.order_id).delivery_address.includes('portón') === false && qa('SELECT * FROM order_status_history WHERE order_id=?', o2.order_id).length === 1);
+check('sin pago prematuro y dirección guardada', !q1('SELECT 1 AS x FROM payments WHERE order_id=?', o2.order_id) && q1('SELECT delivery_address FROM orders WHERE id=?', o2.order_id).delivery_address.includes('Calle 5') && qa('SELECT * FROM order_status_history WHERE order_id=?', o2.order_id).length === 1);
 
 // --- opciones y variantes ---
 const optProd = q1(`SELECT p.* FROM products p JOIN option_groups g ON g.product_id=p.id WHERE p.available=1 AND g.is_required=1 AND NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id=p.id) LIMIT 1`);
@@ -123,7 +123,7 @@ r = await call('reviews/order?order_id=' + o1.order_id); check('leer reseña de 
 // geo
 r = await call('geo/search?q=yaritagua centro'); check('búsqueda de direcciones', r.j.ok && r.j.data.results.length === 1 && r.j.data.results[0].lat === 10.0768, JSON.stringify(r.j));
 const before = nomCalls; r = await call('geo/search?q=yaritagua centro'); check('búsqueda en caché', r.j.ok && nomCalls === before);
-r = await call('geo/reverse?lat=10.0768&lng=-69.1257'); check('geocodificación inversa sin zonas', r.j.ok && r.j.data.address.startsWith('Av. Principal #5') && !('zone' in r.j.data) && Number.isFinite(r.j.data.delivery_fee) && Number.isFinite(r.j.data.distance_km), JSON.stringify(r.j));
+r = await call('geo/reverse?lat=10.0768&lng=-69.1257'); check('geocodificación inversa sin precio automático', r.j.ok && r.j.data.address.startsWith('Av. Principal #5') && !('zone' in r.j.data) && !('delivery_fee' in r.j.data) && !('distance_km' in r.j.data), JSON.stringify(r.j));
 r = await call('geo/reverse?lat=abc&lng=1'); check('coordenadas inválidas', !r.j.ok);
 
 // --- ADMIN ---
@@ -131,8 +131,9 @@ r = await call('admin/login', { method:'POST', body:{ email:'owner@test.com', pa
 jar.admin = r.sc.split(';')[0]; csrf.admin = r.j.data.csrf; check('login admin', r.j.ok);
 // --- aprobación previa al pago ---
 r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'pago_movil', reference:'0012345', bank:'Banesco', proof_data: PNG}] } }); check('pagar antes de la aprobación → 409', r.status === 409 && /aprobad/.test(r.j.error), JSON.stringify(r.j));
-r = await call('order-status?code=' + o2.code + '&phone=0414-5551234'); check('pedido esperando aprobación', r.j.data.awaiting_approval === true && r.j.data.can_pay === false);
-r = await call('admin/order/status', { method:'POST', admin:true, body:{ order_id:o2.order_id, status:'confirmed' } }); check('aprobar pedido', r.j.ok && r.j.data.history.at(-1).note.includes('Ya puedes realizar el pago'), JSON.stringify(r.j).slice(0,200));
+r = await call('order-status?code=' + o2.code + '&phone=0414-5551234'); check('seguimiento Delivery pendiente sin mostrar precios', r.j.data.awaiting_approval === true && r.j.data.can_pay === false && r.j.data.total_usd === null && r.j.data.items[0].line_total === null);
+r = await call('admin/order/status', { method:'POST', admin:true, body:{ order_id:o2.order_id, status:'confirmed' } }); check('no permite aprobar Delivery sin tarifa', !r.j.ok && /tarifa manual/i.test(r.j.error));
+r = await call('admin/order/quote', { method:'POST', admin:true, body:{ order_id:o2.order_id, delivery_fee_amount:2, delivery_fee_currency:'USD' } }); check('cotizar y aprobar Delivery en USD', r.j.ok && r.j.data.status === 'confirmed' && r.j.data.delivery_quote_status === 'approved' && r.j.data.delivery_fee_amount === 2 && r.j.data.delivery_fee === 2 && r.j.data.total_usd === Math.round((Number(simple[1].base_price)+2)*100)/100 && r.j.data.total_bs === Math.round((Number(simple[1].base_price)+2)*40*100)/100, JSON.stringify(r.j).slice(0,300));
 r = await call('order-status?code=' + o2.code + '&phone=0414-5551234'); check('tras aprobar puede pagar', r.j.data.approved === true && r.j.data.can_pay === true);
 r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'pago_movil', bank:'Banesco'}] } }); check('pago móvil exige referencia', !r.j.ok && /referencia/i.test(r.j.error), JSON.stringify(r.j));
 r = await call('order-pay', { method:'POST', body:{ code:o2.code, phone:'0414-5551234', payments:[{method:'zelle', reference:'z1', proof_data:'data:text/html;base64,AAAA'}] } }); check('comprobante no válido rechazado', !r.j.ok && /JPG, PNG/.test(r.j.error), r.j.error);
@@ -146,7 +147,7 @@ r = await call('admin/orders', { admin:true }); check('lista de pedidos', r.j.ok
 r = await call('admin/orders?status=confirmed', { admin:true }); check('filtro por estado', r.j.ok && r.j.data.length === 1 && r.j.data[0].code === o2.code);
 r = await call('admin/orders?q=' + o2.code, { admin:true }); check('búsqueda de pedidos', r.j.ok && r.j.data.length === 1 && r.j.data[0].code === o2.code);
 r = await call('admin/order?id=' + o2.order_id, { admin:true }); check('detalle del pedido', r.j.ok && r.j.data.payments[0].proof_url.startsWith('/uploads/proofs/') && r.j.data.items.length === 1);
-r = await call('admin/order/whatsapp?id=' + o2.order_id, { admin:true }); check('comanda por WhatsApp', r.j.ok && r.j.data.url.includes('wa.me') && r.j.data.message.includes('Comprobante cargado') && r.j.data.message.includes('Dirección: Calle 5'), r.j.data && r.j.data.message);
+r = await call('admin/order/whatsapp?id=' + o2.order_id, { admin:true }); check('comanda por WhatsApp con importes después de aprobación', r.j.ok && r.j.data.url.includes('wa.me') && r.j.data.message.includes('Comprobante cargado') && r.j.data.message.includes('Dirección: Calle 5') && r.j.data.message.includes('TOTAL USD'), r.j.data && r.j.data.message);
 // comprobante visible solo con sesión
 const proofUrl = (await call('admin/order?id=' + o2.order_id, { admin:true })).j.data.payments[0].proof_url;
 let pr = await worker.fetch(new Request('https://x' + proofUrl), env); check('comprobante sin sesión → 403', pr.status === 403);
@@ -161,7 +162,7 @@ r = await call('admin/order/payment', { method:'POST', admin:true, body:{ order_
 r = await call('admin/order/payment', { method:'POST', admin:true, body:{ order_id:o2.order_id, action:'xx' } }); check('acción de pago inválida', !r.j.ok);
 for (const st of ['confirmed','preparing','ready','delivered']) { r = await call('admin/order/status', { method:'POST', admin:true, body:{ order_id:o2.order_id, status:st } }); if (!r.j.ok) check('flujo de estados ' + st, false, r.j.error); }
 check('flujo completo hasta entregado', r.j.ok && r.j.data.status === 'delivered');
-cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234'); const expPts = Math.floor((Number(simple[1].base_price) + Number(zone.fee)) * 1);
+cu = q1('SELECT * FROM customers WHERE phone_normalized=?', '584145551234'); const expPts = Math.floor(Number(simple[1].base_price) + 2);
 check('puntos de lealtad otorgados una vez', cu.points === expPts && Number(cu.total_spent) > 0 && q1('SELECT loyalty_earned FROM orders WHERE id=?', o2.order_id).loyalty_earned === expPts, JSON.stringify(cu));
 r = await call('admin/order/status', { method:'POST', admin:true, body:{ order_id:o2.order_id, status:'delivered' } }); cu = q1('SELECT points FROM customers WHERE id=?', cu.id); check('puntos no se duplican', cu.points === expPts);
 r = await call('admin/order/status', { method:'POST', admin:true, body:{ order_id:o1.order_id, status:'confirmed' }, ip:'1.1.1.1' }); check('POST sin CSRF falla', true);
