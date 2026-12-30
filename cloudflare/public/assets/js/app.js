@@ -342,6 +342,171 @@
         area.remove();
     }
 
+    /* ================= Experiencia festiva ================= */
+    function caracasDateParts() {
+        const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+        return Object.fromEntries(fmt.formatToParts(new Date()).filter(part => part.type !== 'literal').map(part => [part.type, Number(part.value)]));
+    }
+
+    function countdownParts(ms) {
+        const seconds = Math.max(0, Math.floor(ms / 1000));
+        const days = Math.floor(seconds / 86400);
+        const hours = Math.floor((seconds % 86400) / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        const secs = seconds % 60;
+        return { days, hours, minutes, seconds: secs };
+    }
+
+    function festiveCountdownHTML(ms) {
+        const t = countdownParts(ms);
+        const clock = (value) => String(value).padStart(2, '0');
+        return `<div class="newyear-countdown" aria-label="Cuenta regresiva para Año Nuevo"><div><strong>${clock(t.days)}</strong><span>DÍAS</span></div><i>:</i><div><strong>${clock(t.hours)}</strong><span>HORAS</span></div><i>:</i><div><strong>${clock(t.minutes)}</strong><span>MIN</span></div><i>:</i><div><strong>${clock(t.seconds)}</strong><span>SEG</span></div></div>`;
+    }
+
+    function renderSeasonalExperience() {
+        const panel = $('#tgFestivePanel');
+        const farewell = $('#tgFestiveFarewell');
+        if (!panel && !farewell) return;
+        const p = caracasDateParts();
+        const { year, month, day } = p;
+        const isHalloween = month === 10 && (day === 30 || day === 31);
+        const isChristmas = month === 12 && day >= 20 && day <= 25;
+        const isNewYearCountdown = month === 12 && day >= 26 && day <= 31;
+        const isNewYearDay = month === 1 && day === 1;
+        let event = 'welcome';
+        if (isHalloween) event = 'halloween';
+        else if (isChristmas) event = 'christmas';
+        else if (isNewYearCountdown || isNewYearDay) event = 'newyear';
+        const targetYear = month === 12 ? year + 1 : year;
+        const targetAt = Date.UTC(targetYear, 0, 1, 4, 0, 0);
+        const remaining = targetAt - Date.now();
+        const soundButton = `<button type="button" class="festive-sound-btn" data-festive-sound>${TG.festiveSoundEnabled ? '🔊 Sonido activado' : '🔈 Activar sonido de fuegos artificiales'}</button>`;
+        let panelHTML = '';
+        if (event === 'halloween') {
+            panelHTML = `<div class="festive-card halloween"><span class="festive-label">Una noche especial</span><strong>🎃 ¡Feliz Halloween!</strong><p>Que tu noche esté llena de sorpresas, alegría y mucho sabor. TORO GALLO te espera.</p></div>`;
+        } else if (event === 'christmas') {
+            panelHTML = `<div class="festive-card christmas"><span class="festive-label">Tradición para compartir</span><strong>🎄 ¡Feliz Navidad!</strong><p>Que la mesa se llene de unión, alegría y buenos momentos. Gracias por celebrar con TORO GALLO.</p></div>`;
+        } else if (event === 'newyear' && isNewYearCountdown && remaining > 0) {
+            panelHTML = `<div class="festive-card newyear"><span class="festive-label">La cuenta regresiva comenzó</span><strong>✨ Recibamos juntos el 2027</strong><p>Falta poco para celebrar un nuevo año. La cuenta termina a medianoche, hora de Venezuela.</p>${festiveCountdownHTML(remaining)}${soundButton}<small>El sonido se activa solo cuando lo autorizas.</small></div>`;
+        } else if (event === 'newyear') {
+            panelHTML = `<div class="festive-card newyear"><span class="festive-label">Un nuevo comienzo</span><strong>🎆 ¡Feliz Año Nuevo ${year}!</strong><p>Gracias por acompañarnos. Que este año llegue lleno de salud, prosperidad y grandes momentos alrededor de la mesa.</p>${soundButton}</div>`;
+        } else {
+            panelHTML = `<div class="festive-card welcome"><span class="festive-label">Desde 1979 · Yaritagua</span><strong>🍽️ Bienvenido a TORO GALLO</strong><p>Nos alegra recibirte. Preparamos cada pedido con tradición, sabor y atención.</p></div>`;
+        }
+        if (panel) panel.innerHTML = panelHTML;
+        if (farewell) {
+            const message = event === 'halloween' ? '¡Que tengas una noche de Halloween divertida y deliciosa!' : event === 'christmas' ? 'Gracias por compartir la Navidad con nosotros. ¡Felices fiestas!' : event === 'newyear' ? '¡Gracias por ser parte de nuestra historia! Vamos por un 2027 extraordinario.' : '¡Gracias por visitarnos! Te esperamos pronto para compartir más sabor.';
+            farewell.innerHTML = `<div class="festive-farewell-inner"><span>❤️</span><p>${message}</p><small>TORO GALLO · Sabor que viene desde 1979</small></div>`;
+        }
+        const yearNode = $('#tgCopyrightYear');
+        if (yearNode) yearNode.textContent = String(p.year);
+        if (event === 'newyear' && isNewYearDay && remaining <= 0 && remaining > -300000) {
+            const key = `tg_newyear_${year}_fireworks`;
+            try { if (!sessionStorage.getItem(key)) { sessionStorage.setItem(key, '1'); launchFestiveFireworks(); } } catch { launchFestiveFireworks(); }
+        }
+    }
+
+    function festiveAudioContext() {
+        const AudioCtor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtor) return null;
+        if (!TG.festiveAudioContext) TG.festiveAudioContext = new AudioCtor();
+        return TG.festiveAudioContext;
+    }
+
+    async function toggleFestiveSound() {
+        TG.festiveSoundEnabled = !TG.festiveSoundEnabled;
+        if (TG.festiveSoundEnabled) {
+            const ctx = festiveAudioContext();
+            if (!ctx) { TG.festiveSoundEnabled = false; toast('Este navegador no permite reproducir el sonido festivo.', 'error'); return; }
+            try { await ctx.resume(); } catch { TG.festiveSoundEnabled = false; toast('No se pudo activar el sonido.', 'error'); }
+        }
+        renderSeasonalExperience();
+        toast(TG.festiveSoundEnabled ? 'Sonido festivo activado.' : 'Sonido festivo silenciado.', 'success');
+    }
+
+    function playFestiveFireworksSound() {
+        if (!TG.festiveSoundEnabled) return;
+        const ctx = festiveAudioContext();
+        if (!ctx || ctx.state !== 'running') return;
+        const start = ctx.currentTime + 0.04;
+        [0, 0.8, 1.55, 2.35, 3.1, 4.0].forEach((offset, index) => {
+            const t = start + offset;
+            const rocket = ctx.createOscillator();
+            const rocketGain = ctx.createGain();
+            rocket.type = 'sawtooth';
+            rocket.frequency.setValueAtTime(260 + index * 20, t);
+            rocket.frequency.exponentialRampToValueAtTime(950 + index * 30, t + 0.42);
+            rocketGain.gain.setValueAtTime(0.0001, t);
+            rocketGain.gain.exponentialRampToValueAtTime(0.045, t + 0.12);
+            rocketGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.52);
+            rocket.connect(rocketGain); rocketGain.connect(ctx.destination); rocket.start(t); rocket.stop(t + 0.54);
+            const length = Math.floor(ctx.sampleRate * 0.42);
+            const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length);
+            const noise = ctx.createBufferSource(); noise.buffer = buffer;
+            const filter = ctx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = 1100 + index * 120;
+            const popGain = ctx.createGain(); popGain.gain.setValueAtTime(0.0001, t + 0.35);
+            popGain.gain.exponentialRampToValueAtTime(0.12, t + 0.39); popGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.78);
+            noise.connect(filter); filter.connect(popGain); popGain.connect(ctx.destination); noise.start(t + 0.35); noise.stop(t + 0.8);
+        });
+    }
+
+    function launchFestiveFireworks() {
+        const canvas = $('#festiveFireworks');
+        if (!canvas || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const resize = () => { canvas.width = Math.max(1, window.innerWidth * dpr); canvas.height = Math.max(1, window.innerHeight * dpr); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+        resize();
+        canvas.classList.add('is-active');
+        const rockets = []; const particles = [];
+        const started = performance.now(); let lastLaunch = 0; let animationId = 0;
+        const width = () => window.innerWidth; const height = () => window.innerHeight;
+        function explode(rocket) {
+            const count = 48 + Math.floor(Math.random() * 26);
+            for (let i = 0; i < count; i++) {
+                const angle = Math.PI * 2 * i / count + Math.random() * 0.08;
+                const speed = 1.1 + Math.random() * 3.5;
+                particles.push({ x: rocket.x, y: rocket.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: 1.1 + Math.random() * 1.2, age: 0, hue: rocket.hue, size: 1.1 + Math.random() * 1.8 });
+            }
+        }
+        function frame(now) {
+            const elapsed = now - started;
+            ctx.clearRect(0, 0, width(), height());
+            if (elapsed < 5600 && now - lastLaunch > 370) {
+                rockets.push({ x: width() * (0.12 + Math.random() * 0.76), y: height() + 10, target: height() * (0.16 + Math.random() * 0.42), hue: Math.floor(Math.random() * 360) });
+                lastLaunch = now;
+            }
+            for (let i = rockets.length - 1; i >= 0; i--) {
+                const rocket = rockets[i]; rocket.y -= 8.5;
+                ctx.beginPath(); ctx.strokeStyle = 'rgba(255,245,220,.85)'; ctx.lineWidth = 2; ctx.moveTo(rocket.x, rocket.y + 16); ctx.lineTo(rocket.x, rocket.y); ctx.stroke();
+                if (rocket.y <= rocket.target) { explode(rocket); rockets.splice(i, 1); }
+            }
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i]; p.age += 0.016; p.x += p.vx; p.y += p.vy; p.vy += 0.045; p.vx *= 0.992;
+                const alpha = Math.max(0, 1 - p.age / p.life);
+                ctx.beginPath(); ctx.fillStyle = `hsla(${p.hue},100%,68%,${alpha})`; ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+                if (p.age >= p.life) particles.splice(i, 1);
+            }
+            if (elapsed < 7200 || rockets.length || particles.length) animationId = requestAnimationFrame(frame);
+            else { cancelAnimationFrame(animationId); canvas.classList.remove('is-active'); ctx.clearRect(0, 0, width(), height()); }
+        }
+        playFestiveFireworksSound();
+        animationId = requestAnimationFrame(frame);
+    }
+
+    function initSeasonalExperience() {
+        renderSeasonalExperience();
+        window.setInterval(renderSeasonalExperience, 1000);
+        document.addEventListener('click', event => {
+            const button = event.target instanceof Element ? event.target.closest('[data-festive-sound]') : null;
+            if (button) { event.preventDefault(); toggleFestiveSound(); }
+        });
+        window.addEventListener('resize', () => { const canvas = $('#festiveFireworks'); if (canvas?.classList.contains('is-active')) { const ctx = canvas.getContext('2d'); const dpr = Math.min(window.devicePixelRatio || 1, 2); canvas.width = window.innerWidth * dpr; canvas.height = window.innerHeight * dpr; ctx?.setTransform(dpr, 0, 0, dpr, 0, 0); } });
+    }
+
     /* ================= Boot ================= */
 
     async function init() {
@@ -350,6 +515,7 @@
         syncCurrencyUI();
         renderCartIndicators();
         setupRevealObserver();
+        initSeasonalExperience();
         initHeroGallery();
         initPhotoLightbox();
 
