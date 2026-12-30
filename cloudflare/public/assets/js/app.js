@@ -2556,6 +2556,7 @@
         const canvas = document.createElement('canvas');
         canvas.width = W; canvas.height = 7000;
         const ctx = canvas.getContext('2d');
+        const quotePending = o.order_type === 'delivery' && o.delivery_quote_status === 'pending';
         ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, 7000);
         ctx.textBaseline = 'alphabetic';
         const put = (txt, x, size, weight, color, align = 'left', y0 = y) => {
@@ -2594,7 +2595,7 @@
             ctx.font = `700 19px ${FONT}`;
             const lines = wrapLines(ctx, title, W - PAD * 2 - 130);
             lines.forEach((l, i) => put(l, PAD, 19, 700, '#1b1410', 'left', y + i * 25));
-            put(usd(item.line_total), W - PAD, 19, 700, '#1b1410', 'right', y);
+            if (!quotePending) put(usd(item.line_total), W - PAD, 19, 700, '#1b1410', 'right', y);
             y += lines.length * 25;
             const grouped = {};
             for (const op of item.options || []) (grouped[op.group_name] ||= []).push(op.option_name);
@@ -2607,11 +2608,16 @@
         }
         line();
         const amount = (label, value, strong) => { put(label, PAD, strong ? 22 : 18, strong ? 800 : 600, '#1b1410'); put(value, W - PAD, strong ? 24 : 18, strong ? 800 : 600, '#1b1410', 'right'); y += strong ? 38 : 30; };
-        amount('Subtotal', usd(o.subtotal));
-        if (Number(o.delivery_fee) > 0) amount('Delivery', usd(o.delivery_fee));
-        amount('TOTAL USD', usd(o.total_usd), true);
-        amount('TOTAL Bs', bs(o.total_bs), true);
-        put(`Tasa del pedido: Bs ${Number(o.exchange_rate || 0).toFixed(2)} por USD`, PAD, 15, 500, '#6b5b4a'); y += 30;
+        if (quotePending) {
+            put('TARIFA DELIVERY PENDIENTE DE COTIZACIÓN', PAD, 20, 800, '#8a5a00'); y += 32;
+            put('El equipo del restaurante registrará la tarifa y aprobará el total antes del pago.', PAD, 16, 500, '#6b5b4a'); y += 26;
+        } else {
+            amount('Subtotal', usd(o.subtotal));
+            if (Number(o.delivery_fee) > 0) amount('Delivery', o.delivery_fee_currency === 'VES' ? bs(o.delivery_fee_amount) : usd(o.delivery_fee_amount || o.delivery_fee));
+            amount('TOTAL USD', usd(o.total_usd), true);
+            amount('TOTAL Bs', bs(o.total_bs), true);
+            put(`Tasa del pedido: Bs ${Number(o.exchange_rate || 0).toFixed(2)} por USD`, PAD, 15, 500, '#6b5b4a'); y += 30;
+        }
         if ((o.payments || []).length) {
             line(); put('PAGOS', PAD, 16, 800, '#7a6a58'); y += 28;
             for (const p of o.payments) { put(`${p.method_label} · ${usd(p.amount_usd)}`, PAD, 18, 600, '#1b1410'); put(p.status_label, W - PAD, 16, 700, '#8a5a00', 'right'); y += 28; }
@@ -2900,7 +2906,7 @@
                             <button type="button" class="saved-order" data-track-order="${esc(order.code)}">
                                 <div>
                                     <strong>${esc(order.code)}</strong>
-                                    <span>${formatDate(order.created_at)} · ${usd(order.total_usd)}</span>
+                                    <span>${formatDate(order.created_at)} · ${order.delivery_quote_status === 'pending' ? 'Tarifa por cotizar' : usd(order.total_usd)}</span>
                                 </div>
                                 <span class="saved-order-status">${esc(order.status_label || 'Ver estado')}</span>
                             </button>
