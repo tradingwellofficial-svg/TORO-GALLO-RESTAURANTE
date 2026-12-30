@@ -818,19 +818,21 @@ function whatsappComanda(order, s) {
     L.push('*En el local*', `Mesa: ${order.dinein_table || ''}`);
     if (order.dinein_guests) L.push(`Personas: ${order.dinein_guests}`);
   }
-  const quotePending = order.order_type === 'delivery' && (order.delivery_quote_status || 'pending') === 'pending';
+  const quoteUnpriced = order.order_type === 'delivery' && (order.delivery_quote_status || 'pending') === 'pending';
+  const quotePending = quoteUnpriced && order.status === 'pending_confirmation';
   L.push('', '*PEDIDO*');
   for (const item of order.items || []) {
     let title = `${+item.quantity}x ${item.product_name}`;
     if (item.variant_name) title += ` (${item.variant_name})`;
-    L.push(quotePending ? title : `${title} · $${nf(item.line_total)}`);
+    L.push(quoteUnpriced ? title : `${title} · $${nf(item.line_total)}`);
     const grouped = {};
     for (const o of item.options || []) (grouped[o.group_name] ||= []).push(o.option_name);
     for (const [g, names] of Object.entries(grouped)) L.push(`   · ${g}: ${names.join(', ')}`);
     if (item.notes) L.push(`   · Nota: ${item.notes}`);
   }
-  if (quotePending) {
-    L.push('', '*TARIFA DELIVERY PENDIENTE*', 'El equipo establecerá manualmente la tarifa de delivery y aprobará el pedido. El total y las instrucciones de pago estarán disponibles después de esa aprobación.');
+  if (quoteUnpriced) {
+    if (quotePending) L.push('', '*TARIFA DELIVERY PENDIENTE*', 'El equipo establecerá manualmente la tarifa de delivery y aprobará el pedido. El total y las instrucciones de pago estarán disponibles después de esa aprobación.');
+    else L.push('', '*PEDIDO CANCELADO*', 'El pedido fue cancelado antes de fijar la tarifa Delivery. No se generó un total final ni se habilitó el pago.');
   } else {
     L.push('', `Subtotal: $${nf(order.subtotal)}`);
     if (Number(order.delivery_fee) > 0) { const feeCurrency = order.delivery_fee_currency || 'USD'; L.push('Delivery: ' + (feeCurrency === 'VES' ? 'Bs ' : '$') + nf(order.delivery_fee_amount || order.delivery_fee)); }
@@ -1150,17 +1152,18 @@ async function publicOrder(DB, code, phone) {
   const order = await DB.prepare('SELECT * FROM orders WHERE code = ? AND customer_phone_normalized = ? LIMIT 1').bind(String(code).trim().toUpperCase(), n).first();
   if (!order) throw new ApiError('No encontramos un pedido con esos datos.', 404);
   const f = await hydrateOrder(DB, order);
-  const quotePending = f.order_type === 'delivery' && f.delivery_quote_status === 'pending';
+  const quoteUnpriced = f.order_type === 'delivery' && f.delivery_quote_status === 'pending';
+  const quotePending = quoteUnpriced && f.status === 'pending_confirmation';
   const approved = PAYABLE.includes(f.status) && !quotePending; const livePay = f.payments.filter(p => p.status !== 'rejected');
-  return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation' || quotePending, delivery_quote_status: f.delivery_quote_status, delivery_fee_amount: quotePending ? null : f.delivery_fee_amount, delivery_fee_currency: f.delivery_fee_currency,
+  return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation', delivery_quote_status: f.delivery_quote_status, delivery_fee_amount: quotePending ? null : f.delivery_fee_amount, delivery_fee_currency: f.delivery_fee_currency,
     can_pay: approved && !livePay.length && f.status !== 'delivered', pay_rejected: approved && !livePay.length && f.payments.length > 0,
     status: f.status, status_label: f.status_label, payment_status: f.payment_status, payment_status_label: f.payment_status_label, order_type: f.order_type, type_label: f.type_label,
-    customer_name: f.customer_name, subtotal: quotePending ? null : f.subtotal, delivery_fee: quotePending ? null : f.delivery_fee, total_usd: quotePending ? null : f.total_usd, total_bs: quotePending ? null : f.total_bs, exchange_rate: f.exchange_rate,
+    customer_name: f.customer_name, subtotal: quoteUnpriced ? null : f.subtotal, delivery_fee: quoteUnpriced ? null : f.delivery_fee, total_usd: quoteUnpriced ? null : f.total_usd, total_bs: quoteUnpriced ? null : f.total_bs, exchange_rate: f.exchange_rate,
     delivery_address: f.delivery_address, delivery_status: f.delivery_status, delivery_status_label: f.delivery_status_label,
     driver_name: f.driver ? f.driver.name : null,
     delivery_events: f.delivery_events.map(e => ({ stage: e.stage, stage_label: e.stage_label, note: e.note, created_at: e.created_at, driver_name: e.driver_name })),
     requested_time: f.requested_time, dinein_table: f.dinein_table, created_at: f.created_at,
-    items: f.items.map(i => ({ product_name: i.product_name, variant_name: i.variant_name, quantity: i.quantity, line_total: quotePending ? null : i.line_total, options: quotePending ? (i.options || []).map(o => ({ group_name: o.group_name, option_name: o.option_name })) : i.options, notes: i.notes })),
+    items: f.items.map(i => ({ product_name: i.product_name, variant_name: i.variant_name, quantity: i.quantity, line_total: quoteUnpriced ? null : i.line_total, options: quoteUnpriced ? (i.options || []).map(o => ({ group_name: o.group_name, option_name: o.option_name })) : i.options, notes: i.notes })),
     payments: f.payments.map(p => ({ reference: p.reference || null, method: p.method, method_label: METHOD_LABEL[p.method] || p.method, amount_usd: p.amount_usd, status: p.status, status_label: PAYMENT_STATUS[['under_review', 'verified', 'rejected'].includes(p.status) ? p.status : 'pending'] })),
     history: f.history.map(h => ({ status: h.status, status_label: ORDER_STATUS[h.status] || h.status, note: h.note, created_at: h.created_at })) };
 }
