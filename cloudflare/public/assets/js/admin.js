@@ -754,7 +754,7 @@
 
         const canManageOrders = can('orders.manage');
         const canHandlePayments = can('orders.payments');
-        const quotePending = order.order_type === 'delivery' && order.delivery_quote_status === 'pending';
+        const quotePending = order.order_type === 'delivery' && order.status === 'pending_confirmation' && order.delivery_quote_status === 'pending';
         const deliveryQuotePanel = quotePending ? `
             <div class="drawer-section delivery-quote-panel">
                 <div class="drawer-section-title"><span>Tarifa Delivery pendiente</span><span>Requiere aprobación</span></div>
