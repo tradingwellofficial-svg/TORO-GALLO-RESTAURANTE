@@ -2,7 +2,7 @@
 // Sirve el sitio público de clientes y la API de lectura (bootstrap, health) sobre D1.
 // Las demás rutas de la API PHP (pedidos, admin, repartidores) se migran en las siguientes fases.
 
-const VERSION = '1.2.6-map-address-only';
+const VERSION = '1.3.0-manual-delivery-seasonal';
 const STATIC_BASE = 'https://raw.githubusercontent.com/tradingwellofficial-svg/TORO-GALLO-RESTAURANTE/cloudflare-migration/cloudflare/public';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = { mon: 'Lunes', tue: 'Martes', wed: 'Miércoles', thu: 'Jueves', fri: 'Viernes', sat: 'Sábado', sun: 'Domingo' };
@@ -21,12 +21,13 @@ const PUBLIC_KEYS = [
   'pickup_eta_max', 'loyalty_enabled', 'loyalty_rate', 'payment_pago_movil_enabled',
   'payment_pago_movil_bank', 'payment_pago_movil_phone', 'payment_pago_movil_cedula',
   'payment_pago_movil_holder', 'payment_zelle_enabled', 'payment_zelle_email',
-  'payment_zelle_holder', 'payment_cash_enabled', 'payment_pos_enabled',
-  'payment_c2p_enabled', 'payment_instructions', 'delivery_fee_note',
-  'announcement', 'meta_description', 'exchange_rate_note',
+  'payment_zelle_holder', 'payment_transfer_enabled', 'payment_transfer_bank', 'payment_transfer_account',
+  'payment_transfer_type', 'payment_transfer_holder', 'payment_transfer_document',
+  'payment_cash_enabled', 'payment_pos_enabled', 'payment_c2p_enabled',
+  'payment_instructions', 'delivery_fee_note', 'announcement', 'meta_description', 'exchange_rate_note',
 ];
 const FLAGS = ['delivery_enabled', 'pickup_enabled', 'dinein_enabled', 'loyalty_enabled', 'payment_pago_movil_enabled',
-  'payment_zelle_enabled', 'payment_cash_enabled', 'payment_pos_enabled', 'payment_c2p_enabled'];
+  'payment_zelle_enabled', 'payment_transfer_enabled', 'payment_cash_enabled', 'payment_pos_enabled', 'payment_c2p_enabled'];
 
 // ---- utilidades ----
 const json = (payload, status = 200, extra = {}) => new Response(JSON.stringify(payload), {
@@ -241,7 +242,7 @@ const mbSub = (s, n) => Array.from(String(s)).slice(0, n).join('');
 const ROLES = { owner: 'Administrador', manager: 'Encargado', cashier: 'Cajero' };
 const PERMISSIONS = {
   'dashboard.view': ['Ver resumen', 'General'], 'orders.view': ['Ver pedidos', 'Pedidos'],
-  'orders.manage': ['Atender y cambiar estados', 'Pedidos'], 'orders.payments': ['Verificar pagos', 'Pedidos'],
+  'orders.manage': ['Atender y cambiar estados', 'Pedidos'], 'orders.delivery_quote': ['Cotizar y aprobar tarifas Delivery', 'Pedidos'], 'orders.payments': ['Verificar pagos', 'Pedidos'],
   'drivers.view': ['Ver repartidores y entregas', 'Delivery'], 'drivers.manage': ['Gestionar repartidores y asignaciones', 'Delivery'],
   'menu.view': ['Ver menú y productos', 'Menú'], 'menu.manage': ['Crear y editar menú', 'Menú'],
   'inventory.view': ['Ver inventario', 'Inventario'], 'inventory.manage': ['Registrar entradas y salidas', 'Inventario'],
@@ -251,7 +252,7 @@ const PERMISSIONS = {
 };
 const ALL_PERMS = Object.keys(PERMISSIONS);
 const PERMISSION_FOR_ACTION = {
-  'admin/dashboard': 'dashboard.view', 'admin/orders': 'orders.view', 'admin/order': 'orders.view', 'admin/order/status': 'orders.manage',
+  'admin/dashboard': 'dashboard.view', 'admin/orders': 'orders.view', 'admin/order': 'orders.view', 'admin/order/status': 'orders.manage', 'admin/order/quote': 'orders.delivery_quote',
   'admin/order/payment': 'orders.payments', 'admin/order/whatsapp': 'orders.view', 'admin/menu': 'menu.view', 'admin/product/save': 'menu.manage',
   'admin/product/delete': 'menu.manage', 'admin/category/save': 'menu.manage', 'admin/category/delete': 'menu.manage', 'admin/inventory': 'inventory.view',
   'admin/inventory/save': 'inventory.manage', 'admin/inventory/movement': 'inventory.manage', 'admin/customers': 'customers.view',
@@ -261,7 +262,7 @@ const PERMISSION_FOR_ACTION = {
 };
 const defaultPermissions = role => role === 'owner' ? [...ALL_PERMS]
   : role === 'manager' ? ALL_PERMS.filter(k => !['users.view', 'users.manage'].includes(k))
-    : ['dashboard.view', 'orders.view', 'orders.manage', 'orders.payments', 'drivers.view', 'menu.view', 'inventory.view', 'customers.view'];
+    : ['dashboard.view', 'orders.view', 'orders.manage', 'orders.delivery_quote', 'orders.payments', 'drivers.view', 'menu.view', 'inventory.view', 'customers.view'];
 function permissionsFor(user) {
   const role = String(user.role || 'cashier');
   if (role === 'owner') return [...ALL_PERMS];
@@ -270,6 +271,7 @@ function permissionsFor(user) {
   else if (Array.isArray(user.permissions)) decoded = user.permissions;
   if (!Array.isArray(decoded)) return defaultPermissions(role);
   const valid = ALL_PERMS.filter(k => decoded.includes(k));
+  if (['manager', 'cashier'].includes(role) && valid.includes('orders.manage') && !valid.includes('orders.delivery_quote')) valid.push('orders.delivery_quote');
   if (!valid.includes('dashboard.view')) valid.push('dashboard.view');
   return valid;
 }
@@ -362,6 +364,7 @@ const SETTINGS_ALLOWED = [
   'loyalty_rate', 'payment_pago_movil_enabled', 'payment_pago_movil_bank',
   'payment_pago_movil_phone', 'payment_pago_movil_cedula', 'payment_pago_movil_holder',
   'payment_zelle_enabled', 'payment_zelle_email', 'payment_zelle_holder',
+  'payment_transfer_enabled', 'payment_transfer_bank', 'payment_transfer_account', 'payment_transfer_type', 'payment_transfer_holder', 'payment_transfer_document',
   'payment_cash_enabled', 'payment_pos_enabled', 'payment_c2p_enabled',
   'payment_instructions', 'delivery_fee_note', 'whatsapp_order_footer', 'announcement',
   'meta_description', 'public_email',
@@ -532,6 +535,7 @@ async function hydrateOrder(DB, order) {
   }
   const ds = order.delivery_status || 'unassigned';
   return { ...order, id, delivery_lat: order.delivery_lat !== null ? Number(order.delivery_lat) : null, delivery_lng: order.delivery_lng !== null ? Number(order.delivery_lng) : null,
+    delivery_fee_amount: Number(order.delivery_fee_amount ?? 0), delivery_fee: Number(order.delivery_fee ?? 0), delivery_quote_status: order.delivery_quote_status || (order.order_type === 'delivery' ? 'pending' : 'not_required'),
     delivery_status: ds, delivery_status_label: stageLabel(ds), driver, delivery_events: events,
     subtotal: Number(order.subtotal), delivery_fee: Number(order.delivery_fee), discount: Number(order.discount), total_usd: Number(order.total_usd), exchange_rate: Number(order.exchange_rate), total_bs: Number(order.total_bs),
     items, payments, history: histR.results, items_count: items.reduce((a, i) => a + i.quantity, 0),
@@ -786,9 +790,9 @@ async function serveUpload(request, env, url) {
 const money = v => Math.round((Number(v) + 1e-7) * 100) / 100;
 const nf = (n, dec = 2, dp = '.', ts = ',') => { const [i, d] = Math.abs(Number(n) || 0).toFixed(dec).split('.'); return (Number(n) < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, ts) + (dec ? dp + d : ''); };
 const daysAgoSql = n => new Date(Date.now() - 4 * 3600 * 1000 - n * 86400 * 1000).toISOString().slice(0, 19).replace('T', ' ');
-const METHOD_LABEL = { pago_movil: 'Pago Móvil', zelle: 'Zelle', efectivo_usd: 'Efectivo USD', punto_venta: 'Punto de venta', c2p: 'C2P' };
-const METHOD_SETTING = { pago_movil: 'payment_pago_movil_enabled', zelle: 'payment_zelle_enabled', efectivo_usd: 'payment_cash_enabled', punto_venta: 'payment_pos_enabled', c2p: 'payment_c2p_enabled' };
-const DIGITAL = ['pago_movil', 'zelle', 'c2p'];
+const METHOD_LABEL = { pago_movil: 'Pago Móvil', transferencia: 'Transferencia bancaria', zelle: 'Zelle', efectivo_usd: 'Efectivo USD', punto_venta: 'Punto de venta', c2p: 'C2P' };
+const METHOD_SETTING = { pago_movil: 'payment_pago_movil_enabled', transferencia: 'payment_transfer_enabled', zelle: 'payment_zelle_enabled', efectivo_usd: 'payment_cash_enabled', punto_venta: 'payment_pos_enabled', c2p: 'payment_c2p_enabled' };
+const DIGITAL = ['pago_movil', 'transferencia', 'zelle', 'c2p'];
 const TRANSITIONS = { pending_confirmation: ['confirmed', 'cancelled'], confirmed: ['preparing', 'cancelled'], preparing: ['ready', 'cancelled'], ready: ['on_the_way', 'delivered', 'cancelled'], on_the_way: ['delivered'], delivered: [], cancelled: [] };
 async function settingsMap(DB) { const { results } = await DB.prepare('SELECT setting_key, setting_value FROM settings').all(); return Object.fromEntries(results.map(r => [r.setting_key, r.setting_value])); }
 const rateOf = s => (Number(s.exchange_rate) > 0 ? Number(s.exchange_rate) : 40);
@@ -810,20 +814,26 @@ function whatsappComanda(order, s) {
     L.push('*En el local*', `Mesa: ${order.dinein_table || ''}`);
     if (order.dinein_guests) L.push(`Personas: ${order.dinein_guests}`);
   }
+  const quotePending = order.order_type === 'delivery' && (order.delivery_quote_status || 'pending') === 'pending';
   L.push('', '*PEDIDO*');
   for (const item of order.items || []) {
     let title = `${+item.quantity}x ${item.product_name}`;
     if (item.variant_name) title += ` (${item.variant_name})`;
-    L.push(`${title} · $${nf(item.line_total)}`);
+    L.push(quotePending ? title : `${title} · $${nf(item.line_total)}`);
     const grouped = {};
     for (const o of item.options || []) (grouped[o.group_name] ||= []).push(o.option_name);
     for (const [g, names] of Object.entries(grouped)) L.push(`   · ${g}: ${names.join(', ')}`);
     if (item.notes) L.push(`   · Nota: ${item.notes}`);
   }
-  L.push('', `Subtotal: $${nf(order.subtotal)}`);
-  if (Number(order.delivery_fee) > 0) L.push(`Delivery: $${nf(order.delivery_fee)}`);
-  if (Number(order.discount) > 0) L.push(`Descuento: -$${nf(order.discount)}`);
-  L.push(`*TOTAL USD: $${nf(order.total_usd)}*`, `*TOTAL Bs: ${nf(order.total_bs, 2, ',', '.')}*`, `Tasa: ${nf(order.exchange_rate, 2, ',', '.')} Bs/USD`, '', '*PAGO*');
+  if (quotePending) {
+    L.push('', '*TARIFA DELIVERY PENDIENTE*', 'El equipo establecerá manualmente la tarifa de delivery y aprobará el pedido. El total y las instrucciones de pago estarán disponibles después de esa aprobación.');
+  } else {
+    L.push('', `Subtotal: $${nf(order.subtotal)}`);
+    if (Number(order.delivery_fee) > 0) { const feeCurrency = order.delivery_fee_currency || 'USD'; L.push('Delivery: ' + (feeCurrency === 'VES' ? 'Bs ' : '$') + nf(order.delivery_fee_amount || order.delivery_fee)); }
+    if (Number(order.discount) > 0) L.push(`Descuento: -$${nf(order.discount)}`);
+    L.push(`*TOTAL USD: $${nf(order.total_usd)}*`, `*TOTAL Bs: ${nf(order.total_bs, 2, ',', '.')}*`, `Tasa: ${nf(order.exchange_rate, 2, ',', '.')} Bs/USD`);
+  }
+  L.push('', '*PAGO*');
   for (const p of order.payments || []) {
     let label = `${METHOD_LABEL[p.method] || p.method} · $${nf(p.amount_usd)}`;
     if (p.bank) label += ` · ${p.bank}`;
@@ -985,6 +995,7 @@ async function preparePayments(DB, raw, total, rate, s) {
   if (!Array.isArray(raw) || !raw.length) throw new ApiError('Selecciona un método de pago.');
   if (raw.length > 3) throw new ApiError('Máximo 3 métodos de pago por pedido.');
   const accounts = (await DB.prepare("SELECT id, label, bank FROM payment_accounts WHERE method = 'pago_movil' AND active = 1 ORDER BY sort_order, id").all()).results;
+  if (truthy(s.payment_transfer_enabled) && (!String(s.payment_transfer_bank || '').trim() || !String(s.payment_transfer_account || '').trim() || !String(s.payment_transfer_holder || '').trim())) throw new ApiError('La transferencia bancaria aún no está configurada por el restaurante.');
   const out = []; let sum = 0;
   for (const p of raw) {
     if (!p || typeof p !== 'object') continue;
@@ -1058,6 +1069,7 @@ async function createOrder(DB, request, payload) {
   const subtotal = money(items.reduce((a, i) => a + i.line_total, 0));
 
   let deliveryFee = 0; let zoneId = null; let zoneName = null; let address = null; let reference = null; let dLat = null; let dLng = null;
+  const deliveryQuoteStatus = orderType === 'delivery' ? 'pending' : 'not_required';
   let table = null; let guests = null; let requestedTime = String(payload.requested_time ?? '').trim();
   if (orderType === 'delivery') {
     address = String(payload.delivery_address ?? '').trim(); reference = String(payload.delivery_reference ?? '').trim();
@@ -1065,8 +1077,6 @@ async function createOrder(DB, request, payload) {
     const la = payload.delivery_lat ?? null; const lo = payload.delivery_lng ?? null;
     if (!validCoords(la, lo)) throw new ApiError('Selecciona tu ubicación exacta en el mapa para calcular el delivery.');
     dLat = Math.round(Number(la) * 1e7) / 1e7; dLng = Math.round(Number(lo) * 1e7) / 1e7;
-    const delivery = await resolveDeliveryPoint(DB, dLat, dLng);
-    deliveryFee = money(delivery.delivery_fee);
     const minOrder = Number(s.delivery_min_order || 0);
     if (minOrder > 0 && subtotal < minOrder) throw new ApiError(`El mínimo de delivery es ${nf(minOrder)}.`);
   } else if (orderType === 'pickup') {
@@ -1090,10 +1100,10 @@ async function createOrder(DB, request, payload) {
       .bind(name, phone, phoneN, email || null, cedula || null, ts, ts),
     DB.prepare(`INSERT INTO orders (code, customer_id, customer_name, customer_phone, customer_phone_normalized, customer_email, customer_cedula, order_type, status, payment_status, subtotal,
       delivery_fee, discount, total_usd, exchange_rate, total_bs, delivery_zone_id, delivery_zone_name, delivery_address, delivery_reference, delivery_lat, delivery_lng,
-      delivery_status, dinein_table, dinein_guests, requested_time, notes, created_at, updated_at)
-      VALUES (?, (SELECT id FROM customers WHERE phone_normalized = ?), ?, ?, ?, ?, ?, ?, 'pending_confirmation', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unassigned', ?, ?, ?, ?, ?, ?)`)
+      delivery_status, dinein_table, dinein_guests, requested_time, notes, delivery_quote_status, delivery_fee_amount, delivery_fee_currency, created_at, updated_at)
+      VALUES (?, (SELECT id FROM customers WHERE phone_normalized = ?), ?, ?, ?, ?, ?, ?, 'pending_confirmation', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unassigned', ?, ?, ?, ?, ?, ?, 0, 'USD', ?, ?)`)
       .bind(code, phoneN, name, phone, phoneN, email || null, cedula || null, orderType, pay.order_payment_status, subtotal, deliveryFee, total, rate, money(total * rate),
-        zoneId, zoneName, address, reference, dLat, dLng, table, guests, requestedTime || null, notes || null, ts, ts),
+        zoneId, zoneName, address, reference, dLat, dLng, table, guests, requestedTime || null, notes || null, deliveryQuoteStatus, ts, ts),
   ];
   for (const item of items) {
     stmts.push(DB.prepare(`INSERT INTO order_items (order_id, product_id, variant_id, product_name, variant_name, quantity, unit_price, line_total, notes, price_breakdown) VALUES (${byCode}, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -1114,7 +1124,8 @@ async function createOrder(DB, request, payload) {
     stmts.push(DB.prepare(`INSERT INTO payments (order_id, method, account_id, account_label, amount_usd, amount_bs, reference, bank, phone, cedula, proof_path, status, created_at) VALUES (${byCode}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(code, p.method, p.account_id, p.account_label, p.amount_usd, money(p.amount_usd * rate), p.reference || null, p.bank || null, p.phone || null, p.cedula || null, proofPath, p.status, ts));
   });
-  stmts.push(DB.prepare(`INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (${byCode}, 'pending_confirmation', 'Pedido recibido desde la web.', 'Cliente', ?)`).bind(code, ts));
+  const initialNote = orderType === 'delivery' ? 'Solicitud de Delivery recibida. Tarifa pendiente de cotización manual del equipo.' : 'Pedido recibido desde la web.';
+  stmts.push(DB.prepare(`INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (${byCode}, 'pending_confirmation', ?, 'Cliente', ?)`).bind(code, initialNote, ts));
   await DB.batch(stmts);
 
   const count = rl && rl.until > nowS ? rl.count + 1 : 1; const until = rl && rl.until > nowS ? rl.until : nowS + 600;
@@ -1122,8 +1133,9 @@ async function createOrder(DB, request, payload) {
 
   const row = await DB.prepare('SELECT id FROM orders WHERE code = ?').bind(code).first();
   const full = await getOrderById(DB, +row.id);
+  const quotePending = orderType === 'delivery';
   return { order_id: +row.id, code, status: 'pending_confirmation', status_label: ORDER_STATUS.pending_confirmation, payment_status: pay.order_payment_status,
-    payment_status_label: PAYMENT_STATUS[pay.order_payment_status], subtotal, delivery_fee: deliveryFee, total_usd: total, exchange_rate: rate, total_bs: money(total * rate),
+    payment_status_label: PAYMENT_STATUS[pay.order_payment_status], delivery_quote_status: quotePending ? 'pending' : 'not_required', subtotal: quotePending ? null : subtotal, delivery_fee: quotePending ? null : deliveryFee, total_usd: quotePending ? null : total, exchange_rate: rate, total_bs: quotePending ? null : money(total * rate),
     whatsapp_url: whatsappUrl(full, s), whatsapp_message: whatsappComanda(full, s) };
 }
 
@@ -1134,15 +1146,17 @@ async function publicOrder(DB, code, phone) {
   const order = await DB.prepare('SELECT * FROM orders WHERE code = ? AND customer_phone_normalized = ? LIMIT 1').bind(String(code).trim().toUpperCase(), n).first();
   if (!order) throw new ApiError('No encontramos un pedido con esos datos.', 404);
   const f = await hydrateOrder(DB, order);
-  const approved = PAYABLE.includes(f.status); const livePay = f.payments.filter(p => p.status !== 'rejected');
-  return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation', can_pay: approved && !livePay.length && f.status !== 'delivered', pay_rejected: approved && !livePay.length && f.payments.length > 0,
+  const quotePending = f.order_type === 'delivery' && f.delivery_quote_status === 'pending';
+  const approved = PAYABLE.includes(f.status) && !quotePending; const livePay = f.payments.filter(p => p.status !== 'rejected');
+  return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation' || quotePending, delivery_quote_status: f.delivery_quote_status, delivery_fee_amount: quotePending ? null : f.delivery_fee_amount, delivery_fee_currency: f.delivery_fee_currency,
+    can_pay: approved && !livePay.length && f.status !== 'delivered', pay_rejected: approved && !livePay.length && f.payments.length > 0,
     status: f.status, status_label: f.status_label, payment_status: f.payment_status, payment_status_label: f.payment_status_label, order_type: f.order_type, type_label: f.type_label,
-    customer_name: f.customer_name, subtotal: f.subtotal, delivery_fee: f.delivery_fee, total_usd: f.total_usd, total_bs: f.total_bs, exchange_rate: f.exchange_rate,
+    customer_name: f.customer_name, subtotal: quotePending ? null : f.subtotal, delivery_fee: quotePending ? null : f.delivery_fee, total_usd: quotePending ? null : f.total_usd, total_bs: quotePending ? null : f.total_bs, exchange_rate: f.exchange_rate,
     delivery_address: f.delivery_address, delivery_status: f.delivery_status, delivery_status_label: f.delivery_status_label,
     driver_name: f.driver ? f.driver.name : null,
     delivery_events: f.delivery_events.map(e => ({ stage: e.stage, stage_label: e.stage_label, note: e.note, created_at: e.created_at, driver_name: e.driver_name })),
     requested_time: f.requested_time, dinein_table: f.dinein_table, created_at: f.created_at,
-    items: f.items.map(i => ({ product_name: i.product_name, variant_name: i.variant_name, quantity: i.quantity, line_total: i.line_total, options: i.options, notes: i.notes })),
+    items: f.items.map(i => ({ product_name: i.product_name, variant_name: i.variant_name, quantity: i.quantity, line_total: quotePending ? null : i.line_total, options: quotePending ? (i.options || []).map(o => ({ group_name: o.group_name, option_name: o.option_name })) : i.options, notes: i.notes })),
     payments: f.payments.map(p => ({ reference: p.reference || null, method: p.method, method_label: METHOD_LABEL[p.method] || p.method, amount_usd: p.amount_usd, status: p.status, status_label: PAYMENT_STATUS[['under_review', 'verified', 'rejected'].includes(p.status) ? p.status : 'pending'] })),
     history: f.history.map(h => ({ status: h.status, status_label: ORDER_STATUS[h.status] || h.status, note: h.note, created_at: h.created_at })) };
 }
@@ -1156,7 +1170,7 @@ async function payOrder(DB, request, payload) {
   const order = await DB.prepare('SELECT * FROM orders WHERE code = ? AND customer_phone_normalized = ? LIMIT 1').bind(code, phoneN).first();
   if (!order) throw new ApiError('No encontramos un pedido con esos datos.', 404);
   if (order.status === 'cancelled') throw new ApiError('Este pedido fue cancelado.', 409);
-  if (order.status === 'pending_confirmation') throw new ApiError('Tu pedido aún no ha sido aprobado. Cuando el local confirme la disponibilidad podrás pagar.', 409);
+  if (order.status === 'pending_confirmation' || (order.order_type === 'delivery' && order.delivery_quote_status === 'pending')) throw new ApiError('Tu pedido aún no tiene tarifa Delivery aprobada. Cuando el local establezca la tarifa y apruebe el pedido podrás pagar.', 409);
   if (order.status === 'delivered') throw new ApiError('Este pedido ya fue entregado.', 409);
   const live = await DB.prepare("SELECT COUNT(*) AS n FROM payments WHERE order_id = ? AND status != 'rejected'").bind(order.id).first();
   if (live && +live.n > 0) throw new ApiError('Ya registraste el pago de este pedido. Estamos verificándolo.', 409);
@@ -1200,8 +1214,8 @@ async function handlePublic(action, request, env) {
     const lat = q.get('lat'); const lng = q.get('lng');
     if (!validCoords(lat, lng)) return fail('Coordenadas inválidas.');
     const la = Number(lat); const lo = Number(lng);
-    const address = await geoReverse(DB, la, lo); const delivery = await resolveDeliveryPoint(DB, la, lo);
-    return ok({ lat: Math.round(la * 1e7) / 1e7, lng: Math.round(lo * 1e7) / 1e7, address: address.address || '', label: address.label || '', cached: !!address.cached, delivery_fee: delivery.delivery_fee, distance_km: delivery.distance_km });
+    const address = await geoReverse(DB, la, lo);
+    return ok({ lat: Math.round(la * 1e7) / 1e7, lng: Math.round(lo * 1e7) / 1e7, address: address.address || '', label: address.label || '', cached: !!address.cached });
   }
   if (action === 'geo/search') return method === 'GET' ? ok({ results: await geoSearch(DB, String(q.get('q') ?? '')) }) : fail('Método no permitido.', 405);
   if (action === 'favorites/list' && method === 'GET') {
@@ -1335,6 +1349,7 @@ async function updateOrderStatus(DB, orderId, newStatus, admin, note = '') {
   const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
   if (!order) throw new ApiError('Pedido no encontrado.', 404);
   const cur = order.status;
+  if (newStatus === 'confirmed' && order.order_type === 'delivery' && order.delivery_quote_status === 'pending') throw new ApiError('Antes de aprobar un Delivery, registra su tarifa manual en USD o Bs.');
   if (cur !== newStatus && !(TRANSITIONS[cur] || []).includes(newStatus)) throw new ApiError(`No se puede pasar de "${ORDER_STATUS[cur] || cur}" a "${ORDER_STATUS[newStatus]}".`);
   const ts = nowSql(); const stmts = [];
   if (newStatus === 'confirmed') stmts.push(...await deductStatements(DB, order, admin.id, ts));
@@ -1343,6 +1358,35 @@ async function updateOrderStatus(DB, orderId, newStatus, admin, note = '') {
   stmts.push(DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(orderId, newStatus, mbSub(String(note).trim() || (newStatus === 'confirmed' ? `Pedido aprobado por ${admin.name}: hay disponibilidad. Ya puedes realizar el pago.` : `Estado actualizado a ${ORDER_STATUS[newStatus]}.`), 300), admin.name, ts));
   if (newStatus === 'delivered') stmts.push(...await awardLoyalty(DB, order, admin.name));
+  await DB.batch(stmts);
+  return getOrderById(DB, orderId);
+}
+async function setDeliveryQuote(DB, orderId, amountRaw, currencyRaw, admin) {
+  const order = await DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new ApiError('Pedido no encontrado.', 404);
+  if (order.order_type !== 'delivery') throw new ApiError('La tarifa manual solo aplica a pedidos Delivery.');
+  if (order.status !== 'pending_confirmation' || order.delivery_quote_status !== 'pending') throw new ApiError('Este pedido ya fue cotizado o no admite una nueva cotización.', 409);
+  const amount = Number(amountRaw);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 100000000) throw new ApiError('Escribe una tarifa válida, igual o mayor que cero.');
+  const currency = String(currencyRaw || 'USD').toUpperCase();
+  if (!['USD', 'VES'].includes(currency)) throw new ApiError('La moneda debe ser USD o VES.');
+  const settings = await settingsMap(DB);
+  const rate = Number(order.exchange_rate) > 0 ? Number(order.exchange_rate) : rateOf(settings);
+  if (!(rate > 0)) throw new ApiError('No hay una tasa de cambio válida para calcular el total.');
+  const subtotal = money(order.subtotal);
+  const feeAmount = money(amount);
+  const feeUsd = currency === 'USD' ? feeAmount : money(feeAmount / rate);
+  const feeBs = currency === 'VES' ? feeAmount : money(feeAmount * rate);
+  const totalUsd = money(subtotal + feeUsd);
+  const totalBs = money(money(subtotal * rate) + feeBs);
+  const ts = nowSql();
+  const stmts = [
+    ...await deductStatements(DB, order, admin.id, ts),
+    DB.prepare("UPDATE orders SET delivery_fee=?, delivery_fee_amount=?, delivery_fee_currency=?, delivery_quote_status='approved', delivery_fee_set_by=?, delivery_fee_set_at=?, total_usd=?, total_bs=?, status='confirmed', updated_at=? WHERE id=?")
+      .bind(feeUsd, feeAmount, currency, admin.id, ts, totalUsd, totalBs, ts, orderId),
+    DB.prepare("INSERT INTO order_status_history (order_id,status,note,created_by,created_at) VALUES (?,'confirmed',?,?,?)")
+      .bind(orderId, mbSub('Tarifa Delivery fijada manualmente en ' + (currency === 'USD' ? '$' : 'Bs ') + nf(feeAmount) + ' por ' + admin.name + '. Pedido aprobado. El cliente ya puede pagar.', 300), admin.name, ts),
+  ];
   await DB.batch(stmts);
   return getOrderById(DB, orderId);
 }
@@ -1565,6 +1609,7 @@ async function handleAdmin(action, request, env) {
   const qs = new URL(request.url).searchParams;
   if (action === 'admin/dashboard') return ok(await dashboard(DB));
   if (action === 'admin/orders') return ok(await adminOrderList(DB, Object.fromEntries(qs)));
+  if (action === 'admin/order/quote' && method === 'POST') { const b = await jsonBody(request); return ok(await setDeliveryQuote(DB, safeInt(b.order_id ?? 0, 0), b.delivery_fee_amount, b.delivery_fee_currency, user)); }
   if (action === 'admin/order/status' && method === 'POST') { const b = await jsonBody(request); return ok(await updateOrderStatus(DB, safeInt(b.order_id ?? 0, 0), String(b.status ?? ''), user, String(b.note ?? ''))); }
   if (action === 'admin/order/payment' && method === 'POST') { const b = await jsonBody(request); return ok(await updatePaymentStatus(DB, safeInt(b.order_id ?? 0, 0), String(b.action ?? 'verify'), user, String(b.note ?? ''))); }
   if (action === 'admin/order/whatsapp') { const full = await getOrderById(DB, safeInt(qs.get('id') ?? 0, 0)); const st = await settingsMap(DB); return ok({ url: whatsappUrl(full, st), message: whatsappComanda(full, st) }); }
