@@ -39,6 +39,7 @@
         zelle: 'Zelle',
         efectivo_usd: 'Efectivo USD',
         punto_venta: 'Punto de venta',
+        transferencia: 'Transferencia bancaria',
         c2p: 'C2P'
     };
     const VIEW_META = {
@@ -677,7 +678,7 @@
 
     function nextStatuses(order) {
         const map = {
-            pending_confirmation: ['confirmed', 'cancelled'],
+            pending_confirmation: order.order_type === 'delivery' && order.delivery_quote_status === 'pending' ? ['cancelled'] : ['confirmed', 'cancelled'],
             confirmed: ['preparing', 'cancelled'],
             preparing: ['ready', 'cancelled'],
             ready: order.order_type === 'delivery' ? ['on_the_way', 'cancelled'] : ['delivered', 'cancelled'],
@@ -753,6 +754,20 @@
 
         const canManageOrders = can('orders.manage');
         const canHandlePayments = can('orders.payments');
+        const quotePending = order.order_type === 'delivery' && order.delivery_quote_status === 'pending';
+        const deliveryQuotePanel = quotePending ? `
+            <div class="drawer-section delivery-quote-panel">
+                <div class="drawer-section-title"><span>Tarifa Delivery pendiente</span><span>Requiere aprobación</span></div>
+                ${can('orders.delivery_quote') ? `
+                    <p class="form-note">Registra el costo del repartidor en dólares o bolívares. El sistema sumará el equivalente al subtotal usando la tasa guardada en el pedido y lo aprobará para habilitar el pago.</p>
+                    <div class="admin-field-row">
+                        <div class="admin-field"><label>Tarifa Delivery</label><input class="admin-input" id="deliveryFeeAmount" type="number" min="0" step="0.01" inputmode="decimal" value="0.00"></div>
+                        <div class="admin-field"><label>Moneda</label><select class="admin-select" id="deliveryFeeCurrency"><option value="USD">USD · Dólares</option><option value="VES">VES · Bolívares</option></select></div>
+                    </div>
+                    <button class="admin-btn admin-btn-gold" type="button" data-delivery-quote>Guardar tarifa y aprobar pedido</button>
+                ` : '<div class="warning-note"><span>⏳</span><span>Esperando que un usuario autorizado registre la tarifa Delivery.</span></div>'}
+            </div>
+        ` : '';
         const statusButtons = canManageOrders ? nextStatuses(order).map(status => `
             <button class="admin-btn admin-btn-sm ${status === 'cancelled' ? 'admin-btn-danger' : 'admin-btn-gold'}" type="button" data-order-status="${status}">
                 ${status === 'cancelled' ? 'Cancelar pedido' : `Pasar a ${STATUS_LABELS[status]}`}
@@ -837,6 +852,7 @@
             </div>
 
             ${deliveryAssignment}
+            ${deliveryQuotePanel}
 
             <div class="drawer-section" style="margin-top:18px">
                 <div class="drawer-section-title"><span>Productos</span><span>${order.items_count} und</span></div>
@@ -847,10 +863,7 @@
                 <div class="drawer-section-title"><span>Totales</span><span>Tasa ${Number(order.exchange_rate).toFixed(2)}</span></div>
                 <div class="money-rows">
                     <div class="money-row"><span>Subtotal</span><strong>${usd(order.subtotal)}</strong></div>
-                    <div class="money-row"><span>Delivery</span><strong>${usd(order.delivery_fee)}</strong></div>
-                    ${order.discount > 0 ? `<div class="money-row"><span>Descuento</span><strong>-${usd(order.discount)}</strong></div>` : ''}
-                    <div class="money-row total"><span>Total</span><strong>${usd(order.total_usd)}</strong></div>
-                    <div class="money-row"><span>En bolívares</span><strong>${bs(order.total_bs)}</strong></div>
+                    ${quotePending ? '<div class="money-row"><span>Delivery</span><strong>Por cotizar</strong></div><div class="money-row total"><span>Total final</span><strong>Pendiente</strong></div>' : `<div class="money-row"><span>Delivery</span><strong>${order.delivery_fee_currency === 'VES' ? bs(order.delivery_fee_amount) : usd(order.delivery_fee_amount || order.delivery_fee)}</strong></div>${order.discount > 0 ? `<div class="money-row"><span>Descuento</span><strong>-${usd(order.discount)}</strong></div>` : ''}<div class="money-row total"><span>Total</span><strong>${usd(order.total_usd)}</strong></div><div class="money-row"><span>En bolívares</span><strong>${bs(order.total_bs)}</strong></div>`}
                 </div>
             </div>
 
@@ -876,6 +889,27 @@
                 <a class="admin-btn" href="https://wa.me/${esc(String(order.customer_phone || '').replace(/\D+/g, ''))}" target="_blank" rel="noopener">WhatsApp cliente</a>
             </div>
         `;
+    }
+
+    async function saveDeliveryQuote() {
+        const order = A.drawerOrder;
+        if (!order || order.order_type !== 'delivery' || order.delivery_quote_status !== 'pending') return;
+        const amount = Number($('#deliveryFeeAmount')?.value);
+        const currency = String($('#deliveryFeeCurrency')?.value || 'USD');
+        if (!Number.isFinite(amount) || amount < 0) { toast('Indica una tarifa válida.', 'error'); return; }
+        if (!window.confirm('¿Guardar la tarifa Delivery y aprobar este pedido? El cliente podrá pagar el total resultante.')) return;
+        const button = $('[data-delivery-quote]');
+        if (button) { button.disabled = true; button.textContent = 'Calculando total y aprobando…'; }
+        try {
+            const updated = await api('admin/order/quote', { method: 'POST', body: { order_id: order.id, delivery_fee_amount: amount, delivery_fee_currency: currency } });
+            A.drawerOrder = updated;
+            renderOrderDrawer(updated);
+            toast('Tarifa guardada. Pedido aprobado; el cliente ya puede pagar.', 'success');
+            refreshAfterChange();
+        } catch (error) {
+            if (button) { button.disabled = false; button.textContent = 'Guardar tarifa y aprobar pedido'; }
+            toast(error.message, 'error');
+        }
     }
 
     async function updateOrderStatus(status) {
@@ -2472,7 +2506,8 @@
             String(s.payment_pago_movil_cedula || '').trim() !== '' &&
             !warning(s.payment_pago_movil_bank) &&
             !warning(s.payment_pago_movil_cedula);
-        const paymentWarning = (!accountConfigured && !legacyPaymentConfigured) || warning(s.payment_zelle_email);
+        const transferConfigured = String(s.payment_transfer_bank || '').trim() !== '' && String(s.payment_transfer_account || '').trim() !== '' && String(s.payment_transfer_holder || '').trim() !== '';
+        const paymentWarning = (!accountConfigured && !legacyPaymentConfigured) || warning(s.payment_zelle_email) || (Number(s.payment_transfer_enabled) !== 0 && !transferConfigured);
         const mapPreview = mapEmbedUrl(s.map_lat, s.map_lng, s.map_zoom);
         const mapsLink = mapDirectionsUrl(s.map_lat, s.map_lng);
 
@@ -2727,6 +2762,15 @@
                                     <label>Titular Zelle</label>
                                     <input class="admin-input" data-setting="payment_zelle_holder" value="${esc(s.payment_zelle_holder)}">
                                 </div>
+                            </div>
+
+                            ${toggle('payment_transfer_enabled', 'Transferencia bancaria', 'Pago por transferencia a cuenta del restaurante', s.payment_transfer_enabled)}
+                            <div class="admin-field-row" style="margin-top:8px">
+                                <div class="admin-field"><label>Banco destino</label><input class="admin-input" data-setting="payment_transfer_bank" value="${esc(s.payment_transfer_bank)}"></div>
+                                <div class="admin-field"><label>Número de cuenta</label><input class="admin-input" data-setting="payment_transfer_account" value="${esc(s.payment_transfer_account)}"></div>
+                                <div class="admin-field"><label>Tipo de cuenta</label><input class="admin-input" data-setting="payment_transfer_type" value="${esc(s.payment_transfer_type)}" placeholder="Corriente / Ahorro"></div>
+                                <div class="admin-field"><label>Titular</label><input class="admin-input" data-setting="payment_transfer_holder" value="${esc(s.payment_transfer_holder)}"></div>
+                                <div class="admin-field"><label>Cédula / RIF</label><input class="admin-input" data-setting="payment_transfer_document" value="${esc(s.payment_transfer_document)}"></div>
                             </div>
 
                             ${toggle('payment_cash_enabled', 'Efectivo USD', 'Pago contra entrega', s.payment_cash_enabled)}
@@ -3262,6 +3306,11 @@
         const orderTrigger = target.closest('[data-order-id]');
         if (orderTrigger) {
             openOrder(Number(orderTrigger.dataset.orderId));
+            return;
+        }
+
+        if (target.closest('[data-delivery-quote]')) {
+            saveDeliveryQuote();
             return;
         }
 
