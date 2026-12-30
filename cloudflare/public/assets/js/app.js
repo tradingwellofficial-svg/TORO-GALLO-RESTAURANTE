@@ -43,6 +43,7 @@
 
     const PAYMENT_META = {
         pago_movil: { label: 'Pago Móvil', icon: '📱', short: 'Banco · referencia' },
+        transferencia: { label: 'Transferencia bancaria', icon: '🏦', short: 'Banco · cuenta destino' },
         zelle: { label: 'Zelle', icon: '💵', short: 'USD digital' },
         efectivo_usd: { label: 'Efectivo USD', icon: '💵', short: 'Paga al recibir' },
         punto_venta: { label: 'Punto de venta', icon: '💳', short: 'Débito / crédito' },
@@ -1383,6 +1384,7 @@
     function enabledPaymentMethods() {
         const flags = {
             pago_movil: Boolean(TG.settings?.payment_pago_movil_enabled),
+            transferencia: Boolean(TG.settings?.payment_transfer_enabled),
             zelle: Boolean(TG.settings?.payment_zelle_enabled),
             efectivo_usd: Boolean(TG.settings?.payment_cash_enabled),
             punto_venta: Boolean(TG.settings?.payment_pos_enabled),
@@ -1490,9 +1492,7 @@
     function checkoutTotals() {
         const c = TG.checkout;
         const subtotal = Math.round(cartSubtotal() * 100) / 100;
-        const fee = c && c.type === 'delivery' && c.geo_in_coverage === true
-            ? safeNumber(c.delivery_fee)
-            : 0;
+        const fee = 0;
         return {
             subtotal,
             fee,
@@ -1597,9 +1597,7 @@
             : (c.lat !== null && c.lng !== null)
                 ? '<div class="geo-chip is-ok" id="checkoutGeoStatus"><span>📍</span><span>Ubicación del mapa confirmada.</span></div>'
                 : '<div class="geo-chip" id="checkoutGeoStatus"><span>🗺️</span><span>Selecciona tu dirección directamente en el mapa o comparte tu ubicación GPS.</span></div>';
-        const feeLabel = c.distance_km !== null && c.distance_km !== undefined
-            ? `Distancia en línea recta desde TORO GALLO · ${safeNumber(c.distance_km).toFixed(2)} km`
-            : 'Selecciona tu ubicación en el mapa para calcular el delivery';
+        const feeLabel = 'Tarifa Delivery pendiente de cotización manual del restaurante.';
         return `
             <div class="checkout-detail-box">
                 <div class="checkout-info-banner"><span>🛵</span><span>${esc(TG.settings?.delivery_note || 'Indica tu dirección y selecciona el punto exacto en el mapa.')}</span></div>
@@ -1621,7 +1619,7 @@
                     <div class="geo-results" id="checkoutGeoResults" hidden></div>
                     <div class="checkout-map" id="checkoutMap" aria-label="Mapa para fijar tu ubicación de entrega"></div>
                     ${geoStatus}
-                    <p class="field-hint">Toca el mapa, arrastra el marcador o utiliza tu GPS. El costo se calcula únicamente con las coordenadas del punto seleccionado.</p>
+                    <p class="field-hint">Toca el mapa, arrastra el marcador o utiliza tu GPS. El equipo revisará la dirección y registrará manualmente la tarifa Delivery antes de aprobar el pedido.</p>
                 </div>
                 <div class="form-grid">
                     <div class="field span-2">
@@ -1633,10 +1631,7 @@
                         <input class="input" id="checkoutReference" data-co-field="reference" value="${esc(c.reference)}" placeholder="Color de la casa, portón, punto cercano…">
                     </div>
                 </div>
-                <div class="zone-fee-line">
-                    <span>${feeLabel}</span>
-                    <strong>${c.geo_in_coverage === true ? moneyInline(c.delivery_fee) : '—'}</strong>
-                </div>
+                <div class="zone-fee-line"><span>${feeLabel}</span><strong>Pendiente</strong></div>
             </div>
         `;
     }
@@ -1781,8 +1776,8 @@
             if (data.address) c.address = data.address;
             c.geo_label = data.label || '';
             c.geo_in_coverage = true;
-            c.delivery_fee = safeNumber(data.delivery_fee, 0);
-            c.distance_km = data.distance_km === null || data.distance_km === undefined ? null : safeNumber(data.distance_km);
+            c.delivery_fee = 0;
+            c.distance_km = null;
         } catch (error) {
             if (TG.checkout !== c || c.geo_request_id !== requestId) return;
             c.geo_status = 'error';
@@ -1922,7 +1917,7 @@
                 <div class="checkout-section-head"><div class="checkout-section-title"><span class="checkout-step-num">3</span>¿Cómo sigue tu pedido?</div></div>
                 <div class="checkout-info-banner is-green" style="margin-bottom:8px"><span>1️⃣</span><span>Envías tu pedido y la comanda llega por WhatsApp a TORO GALLO.</span></div>
                 <div class="checkout-info-banner is-green" style="margin-bottom:8px"><span>2️⃣</span><span>El local confirma que hay disponibilidad y <strong>aprueba tu pedido</strong>.</span></div>
-                <div class="checkout-info-banner is-green" style="margin-bottom:0"><span>3️⃣</span><span>Con tu pedido aprobado, entras a <strong>Seguir mi pedido</strong> y realizas el pago. No pagues antes de la aprobación.</span></div>
+                <div class="checkout-info-banner is-green" style="margin-bottom:0"><span>3️⃣</span><span>En Delivery, el equipo registra la tarifa manual en USD o Bs y aprueba el total. Después podrás pagar desde <strong>Seguir mi pedido</strong>. No pagues antes de la aprobación.</span></div>
             </section>
         `;
     }
@@ -2011,7 +2006,7 @@
     function paymentFieldsHTML(payment, index, mixed) {
         const meta = PAYMENT_META[payment.method];
         if (!meta) return '';
-        const isDigital = ['pago_movil', 'zelle', 'c2p'].includes(payment.method);
+        const isDigital = ['pago_movil', 'transferencia', 'zelle', 'c2p'].includes(payment.method);
         return `
             <div class="${mixed ? '' : 'payment-panel'}">
                 ${mixed ? '' : `<div class="payment-panel-head"><strong>${meta.icon} ${meta.label}</strong><small>${isDigital ? 'Se verifica antes de confirmar' : 'Pago al recibir'}</small></div>`}
@@ -2056,7 +2051,7 @@
 
     function paymentTargetHTML(payment, index) {
         const method = payment.method;
-        if (method !== 'pago_movil' && method !== 'zelle') return '';
+        if (method !== 'pago_movil' && method !== 'zelle' && method !== 'transferencia') return '';
         if (method === 'pago_movil') {
             const accounts = paymentAccountsFor('pago_movil');
             if (accounts.length) {
@@ -2097,6 +2092,14 @@
                 </div>
             `;
         }
+        if (method === 'transferencia') {
+            const bank = TG.settings?.payment_transfer_bank || '';
+            const account = TG.settings?.payment_transfer_account || '';
+            const type = TG.settings?.payment_transfer_type || '';
+            const holder = TG.settings?.payment_transfer_holder || '';
+            const document = TG.settings?.payment_transfer_document || '';
+            return `<div class="payment-target">${targetItem('Banco destino', bank, bank)}${targetItem('Número de cuenta', account, account)}${targetItem('Tipo de cuenta', type, false)}${targetItem('Titular', holder, false)}${targetItem('Cédula / RIF', document, false)}</div>`;
+        }
         const email = TG.settings?.payment_zelle_email || '';
         const holder = TG.settings?.payment_zelle_holder || '';
         return `
@@ -2135,18 +2138,18 @@
                 <h3>Tu pedido</h3>
                 <div class="summary-items">${itemRows}</div>
                 <div class="summary-row"><span>Subtotal</span><strong>${usd(totals.subtotal)}</strong></div>
-                <div class="summary-row"><span>${typeLabel}</span><strong>${c.type === 'delivery' && c.geo_in_coverage === true ? usd(totals.fee) : c.type === 'delivery' ? 'Por calcular' : 'Gratis'}</strong></div>
+                <div class="summary-row"><span>${typeLabel}</span><strong>${c.type === 'delivery' ? 'Tarifa pendiente de cotización' : 'Gratis'}</strong></div>
                 <div class="summary-row total">
-                    <span>Total</span>
-                    <div class="summary-total">${usd(totals.total)}<small>${bs(toBs(totals.total))}</small></div>
+                    <span>${c.type === 'delivery' ? 'Total final' : 'Total'}</span>
+                    <div class="summary-total">${c.type === 'delivery' ? 'Por confirmar' : `${usd(totals.total)}<small>${bs(toBs(totals.total))}</small>`}</div>
                 </div>
                 <div class="summary-rate"><span>Tasa del día</span><strong>Bs ${new Intl.NumberFormat('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(rate())} / USD</strong></div>
                 <div class="summary-secure">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-                    <span>Tu pedido se envía a TORO GALLO para confirmar disponibilidad. El pago se habilita cuando lo aprueben.</span>
+                    <span>${c.type === 'delivery' ? 'El restaurante confirmará disponibilidad, fijará la tarifa Delivery y aprobará el total antes de habilitar el pago.' : 'Tu pedido se envía a TORO GALLO para confirmar disponibilidad. El pago se habilita cuando lo aprueben.'}</span>
                 </div>
                 <button type="button" class="btn btn-primary" data-checkout-submit ${c.submitting ? 'disabled' : ''}>
-                    ${c.submitting ? '<span class="loading-spinner"></span> Enviando pedido…' : `Enviar pedido · ${usd(totals.total)}`}
+                    ${c.submitting ? '<span class="loading-spinner"></span> Enviando pedido…' : c.type === 'delivery' ? 'Enviar solicitud de Delivery' : `Enviar pedido · ${usd(totals.total)}`}
                 </button>
                 <div class="summary-trust"><span>Datos protegidos</span><span>Comanda por WhatsApp</span></div>
             </aside>
@@ -2289,7 +2292,8 @@
             const summary = {
                 code: data.code,
                 phone: digits(c.phone),
-                total_usd: safeNumber(data.total_usd),
+                total_usd: data.total_usd === null ? null : safeNumber(data.total_usd),
+                delivery_quote_status: data.delivery_quote_status || 'not_required',
                 status: data.status,
                 status_label: data.status_label,
                 created_at: new Date().toISOString()
@@ -2334,10 +2338,7 @@
                     <span>Tu código de pedido</span>
                     <strong>${esc(order.code)}</strong>
                 </div>
-                <div class="success-total">
-                    <span>Total: <strong>${usd(totals.total)}</strong></span>
-                    <span>Bs: <strong>${bs(totals.totalBs)}</strong></span>
-                </div>
+                ${order.delivery_quote_status === 'pending' ? '<div class="success-payment-note"><span>🛵</span><span><strong>Tarifa Delivery pendiente.</strong> El equipo fijará el monto en USD o Bs y aprobará el total antes de habilitar el pago.</span></div>' : `<div class="success-total"><span>Total: <strong>${usd(totals.total)}</strong></span><span>Bs: <strong>${bs(totals.totalBs)}</strong></span></div>`}
                 <div class="success-payment-note"><span>⏳</span><span>Todavía <strong>no hagas el pago</strong>. Te avisaremos cuando tu pedido sea aprobado.</span></div>
                 <div class="success-actions">
                     <a class="btn success-wa" href="${esc(order.whatsapp_url || '#')}" target="_blank" rel="noopener" data-success-wa>
@@ -2609,7 +2610,7 @@
                         </button>`).join('')}
                 </div>
                 ${paymentFieldsHTML(f.payment, 0, false)}
-                <button type="button" class="btn btn-primary" style="width:100%;margin-top:12px" data-payform-submit>Registrar pago · ${usd(f.total)}</button>
+                <button type="button" class="btn btn-primary" style="width:100%;margin-top:12px" data-payform-submit>Registrar pago · ${usd(f.total)} / ${bs(safeNumber(order.total_bs))}</button>
             </div>
         `;
     }
@@ -2626,7 +2627,7 @@
         const f = TG.payForm;
         if (!f || f.submitting) return;
         const p = f.payment;
-        if (['pago_movil', 'zelle', 'c2p'].includes(p.method) && !String(p.reference || '').trim()) { toast(`Indica la referencia de ${PAYMENT_META[p.method].label}.`, 'error'); return; }
+        if (['pago_movil', 'transferencia', 'zelle', 'c2p'].includes(p.method) && !String(p.reference || '').trim()) { toast(`Indica la referencia de ${PAYMENT_META[p.method].label}.`, 'error'); return; }
         f.submitting = true;
         const label = button.innerHTML;
         button.disabled = true; button.innerHTML = '<span class="loading-spinner"></span> Enviando pago…';
@@ -2792,9 +2793,10 @@
         const items = (order.items || []).map(item => `
             <div class="tracker-item">
                 <span><strong>${item.quantity}x</strong> ${esc(item.product_name)}${item.variant_name ? ` · ${esc(item.variant_name)}` : ''}</span>
-                <span>${usd(item.line_total)}</span>
+                ${order.delivery_quote_status === 'pending' ? '' : `<span>${usd(item.line_total)}</span>`}
             </div>
         `).join('');
+        const quotePending = order.order_type === 'delivery' && order.delivery_quote_status === 'pending';
         return `
             <div class="tracker-result">
                 <div class="tracker-order-head">
@@ -2811,18 +2813,12 @@
                 ` : `<div class="tracker-timeline">${timeline}</div>`}
                 <div class="tracker-body">
                     <div class="tracker-items">${items}</div>
-                    <div class="tracker-total">
-                        <span>Total (${order.exchange_rate ? `tasa Bs ${Number(order.exchange_rate).toFixed(2)}` : 'USD'})</span>
-                        <div style="text-align:right">
-                            <strong>${usd(order.total_usd)}</strong>
-                            <div style="color:var(--amber);font-size: 12px">${bs(order.total_bs)}</div>
-                        </div>
-                    </div>
+                    ${quotePending ? '<div class="checkout-info-banner is-warning"><span>🛵</span><span>Tarifa Delivery pendiente de cotización manual. El importe final aparecerá cuando el restaurante apruebe el pedido.</span></div>' : `<div class="tracker-total"><span>Total (${order.exchange_rate ? `tasa Bs ${Number(order.exchange_rate).toFixed(2)}` : 'USD'})</span><div style="text-align:right"><strong>${usd(order.total_usd)}</strong><div style="color:var(--amber);font-size:12px">${bs(order.total_bs)}</div></div></div>`}
                     <div class="tracker-payment">
                         <span>Pago · ${esc(order.payment_status_label)}</span>
                         <strong>${esc(order.type_label)}</strong>
                     </div>
-                    ${order.awaiting_approval ? `<div class="checkout-info-banner is-warning" style="margin-top:14px"><span>⏳</span><span><strong>Esperando aprobación del local.</strong> Estamos confirmando la disponibilidad. Esta pantalla se actualiza sola; no pagues todavía.</span></div>` : ''}
+                    ${order.awaiting_approval ? `<div class="checkout-info-banner is-warning" style="margin-top:14px"><span>⏳</span><span><strong>${quotePending ? 'Esperando tarifa y aprobación del local.' : 'Esperando aprobación del local.'}</strong> ${quotePending ? 'El equipo está revisando la solicitud y fijará la tarifa Delivery.' : 'Estamos confirmando la disponibilidad.'} Esta pantalla se actualiza sola; no pagues todavía.</span></div>` : ''}
                     ${order.can_pay ? payFormHTML(order) : ''}
                     ${sendPaymentBoxHTML(order)}
                     ${invoiceButtonsHTML(order.code)}
