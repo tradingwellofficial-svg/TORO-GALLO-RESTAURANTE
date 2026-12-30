@@ -19,7 +19,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css">
-    <link rel="stylesheet" href="assets/css/app.css?v=1.1.3">
+    <link rel="stylesheet" href="assets/css/app.css?v=1.3.0">
 
     <link rel="canonical" href="https://torogallo.tradingwellofficial.workers.dev/">
     <meta name="robots" content="index,follow,max-image-preview:large">
@@ -89,6 +89,7 @@
                 <div class="hero-copy">
                     <div class="eyebrow"><span></span> Yaritagua · Yaracuy · Venezuela</div>
                     <p class="hero-kicker"><span id="tgGreeting">Hola</span>, bienvenido a la casa del sabor.</p>
+                    <div class="festive-panel" id="tgFestivePanel" aria-live="polite"></div>
                     <h1 class="hero-title">
                         <span>Toro</span>
                         <span class="hero-title-em">Gallo</span>
@@ -381,6 +382,7 @@
         </section>
 
         <footer class="site-footer">
+            <div class="section-wrap festive-farewell" id="tgFestiveFarewell" aria-live="polite"></div>
             <div class="section-wrap footer-grid">
                 <div class="footer-brand">
                     <img src="assets/img/logo-mark-192.png" alt="TORO GALLO" width="62" height="62">
@@ -413,7 +415,7 @@
                 </div>
             </div>
             <div class="section-wrap footer-bottom">
-                <span>© 2026 TORO GALLO. Todos los derechos reservados.</span>
+                <span>© <span id="tgCopyrightYear">2026</span> TORO GALLO. Todos los derechos reservados.</span>
                 <span>Hecho en Yaritagua con fuego y sazón.</span>
             </div>
         </footer>
@@ -458,6 +460,7 @@
     <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="true"></div>
     <div class="offline-banner" id="offlineBanner" hidden>Sin conexión. Revisa tu internet para enviar el pedido.</div>
 </div>
+<canvas id="festiveFireworks" class="festive-fireworks" aria-hidden="true"></canvas>
 
 <noscript>
     <div class="noscript">Activa JavaScript para armar tu pedido y disfrutar de TORO GALLO.</div>
@@ -465,11 +468,11 @@
 
 <script>
     window.TG_CONFIG = {
-        version: "1.1.3",
+        version: "1.3.0",
         whatsapp: '584125887722'
     };
 </script>
-<script src="assets/js/app.js?v=1.2.3" defer></script>
+<script src="assets/js/app.js?v=1.3.0" defer></script>
 <script>(function(){try{var hr=parseInt(new Intl.DateTimeFormat('es-VE',{hour:'numeric',hour12:false,timeZone:'America/Caracas'}).format(new Date()),10);var g=hr<12?'Buenos días':(hr<18?'Buenas tardes':'Buenas noches');var e=document.getElementById('tgGreeting');if(e)e.textContent=g;}catch(e){}})();</script>
 </body>
 </html>
