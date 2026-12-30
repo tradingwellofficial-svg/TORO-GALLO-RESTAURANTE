@@ -1185,8 +1185,9 @@ async function payOrder(DB, request, payload) {
       proofPath = `proofs/${order.code}-p${idx + 1}-${b64u(crypto.getRandomValues(new Uint8Array(4)))}.${proofs[idx].ext}`;
       stmts.push(DB.prepare('INSERT INTO files (path, mime, data, created_at) VALUES (?, ?, ?, ?)').bind(proofPath, proofs[idx].mime, proofs[idx].b64, ts));
     }
+    const paymentAmountBs = pay.items.length === 1 ? money(order.total_bs) : money(p.amount_usd * rate);
     stmts.push(DB.prepare('INSERT INTO payments (order_id, method, account_id, account_label, amount_usd, amount_bs, reference, bank, phone, cedula, proof_path, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(order.id, p.method, p.account_id, p.account_label, p.amount_usd, money(p.amount_usd * rate), p.reference || null, p.bank || null, p.phone || null, p.cedula || null, proofPath, p.status, ts));
+      .bind(order.id, p.method, p.account_id, p.account_label, p.amount_usd, paymentAmountBs, p.reference || null, p.bank || null, p.phone || null, p.cedula || null, proofPath, p.status, ts));
   });
   stmts.push(DB.prepare('UPDATE orders SET payment_status = ?, updated_at = ? WHERE id = ?').bind(pay.order_payment_status, ts, order.id));
   stmts.push(DB.prepare('INSERT INTO order_status_history (order_id, status, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)')
