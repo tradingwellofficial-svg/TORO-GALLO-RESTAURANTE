@@ -1377,3 +1377,14 @@ h1, h2, h3, h4, p { margin: 0; }
         align-items: flex-start;
     }
 }
+
+/* Cotización manual de Delivery */
+.delivery-quote-panel {
+    padding: 15px;
+    border: 1px solid rgba(240,181,77,.32);
+    border-radius: 12px;
+    background: rgba(240,181,77,.055);
+}
+.delivery-quote-panel .form-note { margin: 0 0 12px; line-height: 1.5; }
+.delivery-quote-panel .admin-field-row { margin-bottom: 12px; }
+.delivery-quote-panel [data-delivery-quote] { width: 100%; justify-content: center; }
