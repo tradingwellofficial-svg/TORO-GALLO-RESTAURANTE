@@ -349,18 +349,18 @@
     }
 
     function countdownParts(ms) {
-        const seconds = Math.max(0, Math.floor(ms / 1000));
-        const days = Math.floor(seconds / 86400);
-        const hours = Math.floor((seconds % 86400) / 3600);
-        const minutes = Math.floor((seconds % 3600) / 60);
-        const secs = seconds % 60;
-        return { days, hours, minutes, seconds: secs };
+        const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+        return {
+            hours: Math.floor(totalSeconds / 3600),
+            minutes: Math.floor((totalSeconds % 3600) / 60),
+            seconds: totalSeconds % 60
+        };
     }
 
     function festiveCountdownHTML(ms) {
         const t = countdownParts(ms);
         const clock = (value) => String(value).padStart(2, '0');
-        return `<div class="newyear-countdown" aria-label="Cuenta regresiva para Año Nuevo"><div><strong>${clock(t.days)}</strong><span>DÍAS</span></div><i>:</i><div><strong>${clock(t.hours)}</strong><span>HORAS</span></div><i>:</i><div><strong>${clock(t.minutes)}</strong><span>MIN</span></div><i>:</i><div><strong>${clock(t.seconds)}</strong><span>SEG</span></div></div>`;
+        return `<div class="newyear-countdown" aria-label="Tiempo restante para Año Nuevo"><span>FALTAN</span><strong>${clock(t.hours)}:${clock(t.minutes)}:${clock(t.seconds)}</strong></div>`;
     }
 
     function renderSeasonalExperience() {
@@ -380,16 +380,15 @@
         const targetYear = month === 12 ? year + 1 : year;
         const targetAt = Date.UTC(targetYear, 0, 1, 4, 0, 0);
         const remaining = targetAt - Date.now();
-        const soundButton = `<button type="button" class="festive-sound-btn" data-festive-sound>${TG.festiveSoundEnabled ? '🔊 Sonido activado' : '🔈 Activar sonido de fuegos artificiales'}</button>`;
         let panelHTML = '';
         if (event === 'halloween') {
             panelHTML = `<div class="festive-card halloween"><span class="festive-label">Una noche especial</span><strong>🎃 ¡Feliz Halloween!</strong><p>Que tu noche esté llena de sorpresas, alegría y mucho sabor. TORO GALLO te espera.</p></div>`;
         } else if (event === 'christmas') {
             panelHTML = `<div class="festive-card christmas"><span class="festive-label">Tradición para compartir</span><strong>🎄 ¡Feliz Navidad!</strong><p>Que la mesa se llene de unión, alegría y buenos momentos. Gracias por celebrar con TORO GALLO.</p></div>`;
         } else if (event === 'newyear' && isNewYearCountdown && remaining > 0) {
-            panelHTML = `<div class="festive-card newyear"><span class="festive-label">La cuenta regresiva comenzó</span><strong>✨ Recibamos juntos el 2027</strong><p>Falta poco para celebrar un nuevo año. La cuenta termina a medianoche, hora de Venezuela.</p>${festiveCountdownHTML(remaining)}${soundButton}<small>El sonido se activa solo cuando lo autorizas.</small></div>`;
+            panelHTML = `<div class="festive-card newyear newyear-compact"><span class="festive-label">Año Nuevo · Venezuela</span><strong>✨ Rumbo al 2027</strong>${festiveCountdownHTML(remaining)}</div>`;
         } else if (event === 'newyear') {
-            panelHTML = `<div class="festive-card newyear"><span class="festive-label">Un nuevo comienzo</span><strong>🎆 ¡Feliz Año Nuevo ${year}!</strong><p>Gracias por acompañarnos. Que este año llegue lleno de salud, prosperidad y grandes momentos alrededor de la mesa.</p>${soundButton}</div>`;
+            panelHTML = `<div class="festive-card newyear"><span class="festive-label">Un nuevo comienzo</span><strong>🎆 ¡Feliz Año Nuevo ${year}!</strong><p>Gracias por acompañarnos. Que este año llegue lleno de salud, prosperidad y grandes momentos alrededor de la mesa.</p></div>`;
         } else {
             panelHTML = `<div class="festive-card welcome"><span class="festive-label">Desde 1979 · Yaritagua</span><strong>🍽️ Bienvenido a TORO GALLO</strong><p>Nos alegra recibirte. Preparamos cada pedido con tradición, sabor y atención.</p></div>`;
         }
@@ -413,19 +412,7 @@
         return TG.festiveAudioContext;
     }
 
-    async function toggleFestiveSound() {
-        TG.festiveSoundEnabled = !TG.festiveSoundEnabled;
-        if (TG.festiveSoundEnabled) {
-            const ctx = festiveAudioContext();
-            if (!ctx) { TG.festiveSoundEnabled = false; toast('Este navegador no permite reproducir el sonido festivo.', 'error'); return; }
-            try { await ctx.resume(); } catch { TG.festiveSoundEnabled = false; toast('No se pudo activar el sonido.', 'error'); }
-        }
-        renderSeasonalExperience();
-        toast(TG.festiveSoundEnabled ? 'Sonido festivo activado.' : 'Sonido festivo silenciado.', 'success');
-    }
-
     function playFestiveFireworksSound() {
-        if (!TG.festiveSoundEnabled) return;
         const ctx = festiveAudioContext();
         if (!ctx || ctx.state !== 'running') return;
         const start = ctx.currentTime + 0.04;
@@ -500,10 +487,14 @@
     function initSeasonalExperience() {
         renderSeasonalExperience();
         window.setInterval(renderSeasonalExperience, 1000);
-        document.addEventListener('click', event => {
-            const button = event.target instanceof Element ? event.target.closest('[data-festive-sound]') : null;
-            if (button) { event.preventDefault(); toggleFestiveSound(); }
-        });
+        // Sonido preparado por defecto. El navegador exige una primera
+        // interacción para desbloquear audio; no se muestra un botón.
+        const unlockFestiveAudio = () => {
+            const ctx = festiveAudioContext();
+            if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+        };
+        document.addEventListener('pointerdown', unlockFestiveAudio, { once: true, passive: true });
+        document.addEventListener('keydown', unlockFestiveAudio, { once: true });
         window.addEventListener('resize', () => { const canvas = $('#festiveFireworks'); if (canvas?.classList.contains('is-active')) { const ctx = canvas.getContext('2d'); const dpr = Math.min(window.devicePixelRatio || 1, 2); canvas.width = window.innerWidth * dpr; canvas.height = window.innerHeight * dpr; ctx?.setTransform(dpr, 0, 0, dpr, 0, 0); } });
     }
 
