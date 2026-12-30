@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import worker from './src/index.js';
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys=ON');
-for (const f of ['0001_schema','0002_seed','0003_auth','0004_files','0005_columns','0006_geo_cache','0007_manual_delivery_quote_and_bank_transfer']) db.exec(fs.readFileSync(`../migrations/${f}.sql`,'utf8'));
+for (const f of ['0001_schema','0002_seed','0003_auth','0004_files','0005_columns','0006_geo_cache','0007_manual_delivery_quote_and_bank_transfer','0008_add_canned_beer_products']) db.exec(fs.readFileSync(`../migrations/${f}.sql`,'utf8'));
 const b64u = b => Buffer.from(b).toString('base64').replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const salt = crypto.randomBytes(16);
 const hash = `pbkdf2$100000$${b64u(salt)}$${b64u(crypto.pbkdf2Sync('Test-Pass-123', salt, 100000, 32, 'sha256'))}`;
@@ -53,6 +53,8 @@ const rad = d => d * Math.PI / 180;
 const distanceKm = (a,b,c,d) => { const p=rad(c-a), q=rad(d-b), h=Math.sin(p/2)**2 + Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(q/2)**2; return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h)); };
 const expectedDeliveryFee = Math.round((distanceKm(origin.map_lat, origin.map_lng, deliveryLat, deliveryLng) / 1.75) * 100) / 100;
 check('datos de prueba disponibles', simple.length >= 2 && Number.isFinite(deliveryLat) && Number.isFinite(deliveryLng), JSON.stringify({ s: simple.length, v: !!withVar }));
+const canned = qa("SELECT p.name,p.base_price,ii.stock FROM products p JOIN product_ingredients pi ON pi.product_id=p.id JOIN inventory_items ii ON ii.id=pi.inventory_item_id WHERE p.slug IN ('cerveza-polar-pilsen-lata','cerveza-polar-light-lata','cerveza-solera-lata') ORDER BY p.sort_order");
+check('tres cervezas en lata a $2.50 con stock separado', canned.length === 3 && canned.every(p => Number(p.base_price) === 2.5 && Number(p.stock) === 0), JSON.stringify(canned));
 
 // --- bootstrap + validaciones ---
 let r = await call('bootstrap'); check('bootstrap público', r.j.ok && r.j.data.categories.length > 5);
