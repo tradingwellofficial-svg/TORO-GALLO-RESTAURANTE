@@ -2784,74 +2784,25 @@ body.lightbox-open { overflow: hidden; }
 }
 
 /* ================= Seasonal experience / New Year ================= */
-.festive-panel { margin: 12px 0 4px; max-width: 570px; }
+.festive-panel { margin: 8px 0 3px; max-width: 310px; }
 .festive-card {
     position: relative;
     overflow: hidden;
-    padding: 15px 17px;
+    padding: 9px 12px;
     border: 1px solid rgba(240,181,77,.35);
-    border-radius: 15px;
-    background: linear-gradient(135deg, rgba(30,23,18,.88), rgba(69,42,24,.72));
-    box-shadow: 0 10px 32px rgba(0,0,0,.18);
-    backdrop-filter: blur(9px);
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(30,23,18,.9), rgba(69,42,24,.76));
+    box-shadow: 0 7px 22px rgba(0,0,0,.16);
+    backdrop-filter: blur(8px);
 }
-.festive-card::after {
-    content: "✦";
-    position: absolute;
-    right: 18px;
-    top: 9px;
-    color: rgba(240,181,77,.34);
-    font-size: 34px;
-    pointer-events: none;
-}
-.festive-card .festive-label {
-    display: block;
-    margin-bottom: 5px;
-    color: var(--amber, #f0b54d);
-    font-size: 10px;
-    font-weight: 900;
-    letter-spacing: .16em;
-    text-transform: uppercase;
-}
-.festive-card > strong { display: block; color: var(--cream, #f6ece0); font-size: clamp(17px, 2vw, 21px); line-height: 1.2; }
-.festive-card p { margin: 7px 0 0; color: rgba(255,245,230,.82); font-size: 12.5px; line-height: 1.45; max-width: 490px; }
-.festive-card small { display: block; margin-top: 6px; color: rgba(255,245,230,.56); font-size: 10px; }
-.newyear-countdown {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 8px;
-    margin: 12px 0 9px;
-}
-.newyear-countdown > div {
-    display: grid;
-    min-width: 48px;
-    padding: 7px 8px 6px;
-    border-radius: 9px;
-    border: 1px solid rgba(240,181,77,.25);
-    background: rgba(0,0,0,.25);
-    text-align: center;
-}
-.newyear-countdown strong { color: #fff4de; font-variant-numeric: tabular-nums; font-size: 21px; line-height: 1; }
-.newyear-countdown span { margin-top: 5px; color: var(--amber, #f0b54d); font-size: 8px; font-weight: 900; letter-spacing: .1em; }
-.newyear-countdown > i { color: var(--amber, #f0b54d); font-style: normal; font-weight: 800; }
-.festive-sound-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 34px;
-    margin-top: 9px;
-    padding: 8px 12px;
-    border: 1px solid rgba(240,181,77,.48);
-    border-radius: 999px;
-    background: rgba(240,181,77,.12);
-    color: #fff2d6;
-    font: inherit;
-    font-size: 11px;
-    font-weight: 800;
-    cursor: pointer;
-}
-.festive-sound-btn:hover { background: rgba(240,181,77,.22); }
+.festive-card::after { content: "✦"; position: absolute; right: 10px; top: 5px; color: rgba(240,181,77,.34); font-size: 22px; pointer-events: none; }
+.festive-card .festive-label { display: block; margin-bottom: 3px; color: var(--amber, #f0b54d); font-size: 8px; font-weight: 900; letter-spacing: .13em; text-transform: uppercase; }
+.festive-card > strong { display: block; color: var(--cream, #f6ece0); font-size: 14px; line-height: 1.2; }
+.festive-card p { margin: 5px 0 0; color: rgba(255,245,230,.82); font-size: 11px; line-height: 1.4; }
+.festive-card.newyear-compact { max-width: 290px; padding: 8px 11px; }
+.newyear-countdown { display: flex; align-items: center; gap: 7px; margin: 5px 0 0; }
+.newyear-countdown > span { color: rgba(255,245,230,.68); font-size: 8px; font-weight: 900; letter-spacing: .1em; }
+.newyear-countdown strong { color: #fff4de; font-variant-numeric: tabular-nums; font-size: 17px; line-height: 1; letter-spacing: .045em; text-shadow: 0 0 12px rgba(240,181,77,.25); }
 .festive-farewell { padding-top: 16px; padding-bottom: 18px; }
 .festive-farewell-inner {
     display: flex;
