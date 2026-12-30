@@ -2906,7 +2906,7 @@
                             <button type="button" class="saved-order" data-track-order="${esc(order.code)}">
                                 <div>
                                     <strong>${esc(order.code)}</strong>
-                                    <span>${formatDate(order.created_at)} · ${order.delivery_quote_status === 'pending' ? 'Tarifa por cotizar' : usd(order.total_usd)}</span>
+                                    <span>${formatDate(order.created_at)} · ${order.status === 'cancelled' ? 'Pedido cancelado' : order.delivery_quote_status === 'pending' ? 'Tarifa por cotizar' : usd(order.total_usd)}</span>
                                 </div>
                                 <span class="saved-order-status">${esc(order.status_label || 'Ver estado')}</span>
                             </button>
@@ -2962,13 +2962,14 @@
                 </div>
             `;
         }).join('');
+        const quoteUnpriced = order.order_type === 'delivery' && order.delivery_quote_status === 'pending';
+        const quotePending = quoteUnpriced && order.status === 'pending_confirmation';
         const items = (order.items || []).map(item => `
             <div class="tracker-item">
                 <span><strong>${item.quantity}x</strong> ${esc(item.product_name)}${item.variant_name ? ` · ${esc(item.variant_name)}` : ''}</span>
-                ${order.delivery_quote_status === 'pending' ? '' : `<span>${usd(item.line_total)}</span>`}
+                ${quoteUnpriced ? '' : `<span>${usd(item.line_total)}</span>`}
             </div>
         `).join('');
-        const quotePending = order.order_type === 'delivery' && order.delivery_quote_status === 'pending';
         return `
             <div class="tracker-result">
                 <div class="tracker-order-head">
@@ -2985,7 +2986,7 @@
                 ` : `<div class="tracker-timeline">${timeline}</div>`}
                 <div class="tracker-body">
                     <div class="tracker-items">${items}</div>
-                    ${quotePending ? '<div class="checkout-info-banner is-warning"><span>🛵</span><span>Tarifa Delivery pendiente de cotización manual. El importe final aparecerá cuando el restaurante apruebe el pedido.</span></div>' : `<div class="tracker-total"><span>Total (${order.exchange_rate ? `tasa Bs ${Number(order.exchange_rate).toFixed(2)}` : 'USD'})</span><div style="text-align:right"><strong>${usd(order.total_usd)}</strong><div style="color:var(--amber);font-size:12px">${bs(order.total_bs)}</div></div></div>`}
+                    ${quotePending ? '<div class="checkout-info-banner is-warning"><span>🛵</span><span>Tarifa Delivery pendiente de cotización manual. El importe final aparecerá cuando el restaurante apruebe el pedido.</span></div>' : quoteUnpriced ? '<div class="checkout-info-banner is-warning"><span>ℹ️</span><span>El pedido fue cancelado antes de establecer la tarifa Delivery; no se generó un total final.</span></div>' : `<div class="tracker-total"><span>Total (${order.exchange_rate ? `tasa Bs ${Number(order.exchange_rate).toFixed(2)}` : 'USD'})</span><div style="text-align:right"><strong>${usd(order.total_usd)}</strong><div style="color:var(--amber);font-size:12px">${bs(order.total_bs)}</div></div></div>`}
                     <div class="tracker-payment">
                         <span>Pago · ${esc(order.payment_status_label)}</span>
                         <strong>${esc(order.type_label)}</strong>
