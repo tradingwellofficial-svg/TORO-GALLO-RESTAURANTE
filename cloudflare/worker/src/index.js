@@ -1368,6 +1368,8 @@ async function setDeliveryQuote(DB, orderId, amountRaw, currencyRaw, admin) {
   if (!order) throw new ApiError('Pedido no encontrado.', 404);
   if (order.order_type !== 'delivery') throw new ApiError('La tarifa manual solo aplica a pedidos Delivery.');
   if (order.status !== 'pending_confirmation' || order.delivery_quote_status !== 'pending') throw new ApiError('Este pedido ya fue cotizado o no admite una nueva cotización.', 409);
+  const { results: stockItems } = await DB.prepare('SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ? AND product_id IS NOT NULL').bind(orderId).all();
+  await assertStock(DB, stockItems);
   const amount = Number(amountRaw);
   if (!Number.isFinite(amount) || amount < 0 || amount > 100000000) throw new ApiError('Escribe una tarifa válida, igual o mayor que cero.');
   const currency = String(currencyRaw || 'USD').toUpperCase();
