@@ -272,7 +272,10 @@ function permissionsFor(user) {
   else if (Array.isArray(user.permissions)) decoded = user.permissions;
   if (!Array.isArray(decoded)) return defaultPermissions(role);
   const valid = ALL_PERMS.filter(k => decoded.includes(k));
-  if (['manager', 'cashier'].includes(role) && valid.includes('orders.manage') && !valid.includes('orders.delivery_quote')) valid.push('orders.delivery_quote');
+  if (['manager', 'cashier'].includes(role)) {
+    if (!valid.includes('orders.view')) valid.push('orders.view');
+    if (!valid.includes('orders.delivery_quote')) valid.push('orders.delivery_quote');
+  }
   if (!valid.includes('dashboard.view')) valid.push('dashboard.view');
   return valid;
 }
