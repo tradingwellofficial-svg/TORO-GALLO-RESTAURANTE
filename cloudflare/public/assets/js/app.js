@@ -493,6 +493,7 @@
             const ctx = festiveAudioContext();
             if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
         };
+        unlockFestiveAudio();
         document.addEventListener('pointerdown', unlockFestiveAudio, { once: true, passive: true });
         document.addEventListener('keydown', unlockFestiveAudio, { once: true });
         window.addEventListener('resize', () => { const canvas = $('#festiveFireworks'); if (canvas?.classList.contains('is-active')) { const ctx = canvas.getContext('2d'); const dpr = Math.min(window.devicePixelRatio || 1, 2); canvas.width = window.innerWidth * dpr; canvas.height = window.innerHeight * dpr; ctx?.setTransform(dpr, 0, 0, dpr, 0, 0); } });
