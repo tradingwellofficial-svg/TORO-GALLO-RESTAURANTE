@@ -2782,3 +2782,108 @@ body.lightbox-open { overflow: hidden; }
     .local-photo img { transition: none; }
     .hero-local-link span { transition: none; }
 }
+
+/* ================= Seasonal experience / New Year ================= */
+.festive-panel { margin: 12px 0 4px; max-width: 570px; }
+.festive-card {
+    position: relative;
+    overflow: hidden;
+    padding: 15px 17px;
+    border: 1px solid rgba(240,181,77,.35);
+    border-radius: 15px;
+    background: linear-gradient(135deg, rgba(30,23,18,.88), rgba(69,42,24,.72));
+    box-shadow: 0 10px 32px rgba(0,0,0,.18);
+    backdrop-filter: blur(9px);
+}
+.festive-card::after {
+    content: "✦";
+    position: absolute;
+    right: 18px;
+    top: 9px;
+    color: rgba(240,181,77,.34);
+    font-size: 34px;
+    pointer-events: none;
+}
+.festive-card .festive-label {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--amber, #f0b54d);
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+}
+.festive-card > strong { display: block; color: var(--cream, #f6ece0); font-size: clamp(17px, 2vw, 21px); line-height: 1.2; }
+.festive-card p { margin: 7px 0 0; color: rgba(255,245,230,.82); font-size: 12.5px; line-height: 1.45; max-width: 490px; }
+.festive-card small { display: block; margin-top: 6px; color: rgba(255,245,230,.56); font-size: 10px; }
+.newyear-countdown {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    margin: 12px 0 9px;
+}
+.newyear-countdown > div {
+    display: grid;
+    min-width: 48px;
+    padding: 7px 8px 6px;
+    border-radius: 9px;
+    border: 1px solid rgba(240,181,77,.25);
+    background: rgba(0,0,0,.25);
+    text-align: center;
+}
+.newyear-countdown strong { color: #fff4de; font-variant-numeric: tabular-nums; font-size: 21px; line-height: 1; }
+.newyear-countdown span { margin-top: 5px; color: var(--amber, #f0b54d); font-size: 8px; font-weight: 900; letter-spacing: .1em; }
+.newyear-countdown > i { color: var(--amber, #f0b54d); font-style: normal; font-weight: 800; }
+.festive-sound-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 34px;
+    margin-top: 9px;
+    padding: 8px 12px;
+    border: 1px solid rgba(240,181,77,.48);
+    border-radius: 999px;
+    background: rgba(240,181,77,.12);
+    color: #fff2d6;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 800;
+    cursor: pointer;
+}
+.festive-sound-btn:hover { background: rgba(240,181,77,.22); }
+.festive-farewell { padding-top: 16px; padding-bottom: 18px; }
+.festive-farewell-inner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 15px 20px;
+    border: 1px solid rgba(240,181,77,.2);
+    border-radius: 13px;
+    background: rgba(240,181,77,.055);
+    text-align: center;
+}
+.festive-farewell-inner > span { font-size: 19px; }
+.festive-farewell-inner p { margin: 0; color: var(--cream, #f6ece0); font-size: 13px; font-weight: 800; }
+.festive-farewell-inner small { color: var(--muted, #b9aa98); font-size: 10px; }
+.festive-fireworks {
+    position: fixed;
+    inset: 0;
+    z-index: 9998;
+    width: 100vw;
+    height: 100vh;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity .45s ease, visibility .45s ease;
+}
+.festive-fireworks.is-active { opacity: 1; visibility: visible; }
+@media (max-width: 640px) {
+    .festive-panel { margin-top: 10px; }
+    .festive-card { padding: 13px 14px; }
+    .newyear-countdown { gap: 5px; }
+    .newyear-countdown > div { min-width: 41px; padding: 7px 5px 6px; }
+    .newyear-countdown strong { font-size: 18px; }
+    .festive-farewell-inner { flex-direction: column; gap: 5px; }
+}
