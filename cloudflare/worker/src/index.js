@@ -1155,7 +1155,7 @@ async function publicOrder(DB, code, phone) {
   const quoteUnpriced = f.order_type === 'delivery' && f.delivery_quote_status === 'pending';
   const quotePending = quoteUnpriced && f.status === 'pending_confirmation';
   const approved = PAYABLE.includes(f.status) && !quotePending; const livePay = f.payments.filter(p => p.status !== 'rejected');
-  return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation', delivery_quote_status: f.delivery_quote_status, delivery_fee_amount: quotePending ? null : f.delivery_fee_amount, delivery_fee_currency: f.delivery_fee_currency,
+  return { code: f.code, approved, awaiting_approval: f.status === 'pending_confirmation', delivery_quote_status: f.delivery_quote_status, delivery_fee_amount: quoteUnpriced ? null : f.delivery_fee_amount, delivery_fee_currency: f.delivery_fee_currency,
     can_pay: approved && !livePay.length && f.status !== 'delivered', pay_rejected: approved && !livePay.length && f.payments.length > 0,
     status: f.status, status_label: f.status_label, payment_status: f.payment_status, payment_status_label: f.payment_status_label, order_type: f.order_type, type_label: f.type_label,
     customer_name: f.customer_name, subtotal: quoteUnpriced ? null : f.subtotal, delivery_fee: quoteUnpriced ? null : f.delivery_fee, total_usd: quoteUnpriced ? null : f.total_usd, total_bs: quoteUnpriced ? null : f.total_bs, exchange_rate: f.exchange_rate,
